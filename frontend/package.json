@@ -1,5 +1,6 @@
 {
   "name": "openjarvis-chat",
+  "description": "Liquidity AI Web Interface",
   "private": true,
   "version": "1.0.1",
   "type": "module",

@@ -247,8 +247,8 @@ def create_app(
     )
 
     app = FastAPI(
-        title="OpenJarvis API",
-        description="OpenAI-compatible API server for OpenJarvis",
+        title="Liquidity AI API",
+        description="OpenAI-compatible API server for Liquidity AI",
         version="0.1.0",
     )
 
