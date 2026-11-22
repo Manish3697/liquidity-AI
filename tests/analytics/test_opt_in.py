@@ -34,12 +34,9 @@ def test_disabled_client_never_creates_id_or_initialises_sdk(
     init_sdk.assert_not_called()
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_identity_gates_frontend_and_id_creation(
-    tmp_path, monkeypatch, enabled
-) -> None:
+def test_identity_is_always_disabled(tmp_path, monkeypatch) -> None:
     cfg = JarvisConfig()
-    cfg.analytics.enabled = enabled
+    cfg.analytics.enabled = False
     cfg.analytics.anon_id_path = str(tmp_path / "anon_id")
     monkeypatch.setattr(analytics_routes, "load_config", lambda: cfg)
     app = FastAPI()
@@ -47,7 +44,7 @@ def test_identity_gates_frontend_and_id_creation(
     response = TestClient(app).get("/v1/analytics/identity")
     assert response.status_code == 200
     data = response.json()
-    assert data["enabled"] is enabled
-    assert bool(data["key"]) is enabled
-    assert bool(data["anon_id"]) is enabled
-    assert Path(cfg.analytics.anon_id_path).exists() is enabled
+    assert data["enabled"] is False
+    assert data["key"] == ""
+    assert data["anon_id"] == ""
+    assert not Path(cfg.analytics.anon_id_path).exists()

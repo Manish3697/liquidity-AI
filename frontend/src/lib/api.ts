@@ -1,11 +1,6 @@
 import type { ModelInfo, SavingsData, ServerInfo } from '../types';
-import { SUPABASE_ANON_KEY, SUPABASE_URL } from './supabase';
 import { serializeToolCallArguments } from './tool-call';
 import { timeZoneHeaders } from './timezone';
-
-// ---------------------------------------------------------------------------
-// Supabase config
-// ---------------------------------------------------------------------------
 
 declare global {
   interface Window {
@@ -1029,26 +1024,8 @@ export interface SavingsSubmission {
   token_counting_version?: number;
 }
 
-export async function submitSavings(data: SavingsSubmission): Promise<boolean> {
-  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return false;
-  try {
-    const res = await fetch(
-      `${SUPABASE_URL}/rest/v1/savings_entries?on_conflict=anon_id`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: SUPABASE_ANON_KEY,
-          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-          Prefer: 'resolution=merge-duplicates',
-        },
-        body: JSON.stringify(data),
-      },
-    );
-    return res.ok || res.status === 201 || res.status === 200;
-  } catch {
-    return false;
-  }
+export async function submitSavings(_data?: SavingsSubmission): Promise<boolean> {
+  return false;
 }
 
 // ---------------------------------------------------------------------------

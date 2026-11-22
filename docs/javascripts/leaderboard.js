@@ -1,8 +1,7 @@
 (function () {
   "use strict";
 
-  var SUPABASE_URL =
-    window.OPENJARVIS_SUPABASE_URL || "https://mtbtgpwzrbostweaanpr.supabase.co";
+  var SUPABASE_URL = window.OPENJARVIS_SUPABASE_URL || "";
   var SUPABASE_ANON_KEY = window.OPENJARVIS_SUPABASE_ANON_KEY || "";
 
   var PAGE_SIZE = 50;

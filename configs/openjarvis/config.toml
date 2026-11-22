@@ -109,6 +109,9 @@ warmup_samples = 0                       # Warmup iterations before steady-state
 steady_state_window = 5                  # Sliding window size for CV stability check
 steady_state_threshold = 0.05            # Coefficient of variation threshold for steady state
 
+[analytics]
+enabled = false
+
 [traces]
 enabled = true                            # Record traces for analysis
 db_path = "~/.openjarvis/traces.db"

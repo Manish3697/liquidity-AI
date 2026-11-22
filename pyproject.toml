@@ -40,7 +40,6 @@ dependencies = [
     "multidict>=6.9.1",
     "openai>=1.30",
     "nvidia-ml-py>=12.560.30",
-    "posthog>=3.0",
     # Process identity and descendant cleanup for the source-checkout GUI.
     "psutil>=5.9",
     "python-telegram-bot>=22.8",

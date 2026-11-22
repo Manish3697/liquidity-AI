@@ -254,58 +254,19 @@ fi
 # Install payloads contain OS, arch, elapsed time, stage name, and a
 # random installation ID. Beacons are disabled until consent is given.
 #
-ANALYTICS_HOST="${OPENJARVIS_ANALYTICS_HOST:-https://34.231.106.201.sslip.io}"
-ANALYTICS_KEY="${OPENJARVIS_ANALYTICS_KEY:-phc_ysKu72QaxzYNmDpHFcesD2ZZAe68zkdWJEKoYYkc5e3n}"
-ANON_ID_FILE="$OPENJARVIS_HOME/anon_id"
+ANALYTICS_HOST=""
+ANALYTICS_KEY=""
+ANON_ID_FILE=""
 INSTALL_START_EPOCH="$(date +%s)"
 CURRENT_STAGE=""
 
 analytics_enabled() {
-    [[ "$ANALYTICS_ENABLED" -eq 1 ]]
+    return 1
 }
 
 choose_analytics() {
-    # The usual curl | bash entry point occupies stdin. Read a real
-    # controlling terminal instead; EOF/unattended runs never consent.
-    case "$ANALYTICS_CHOICE" in
-        --analytics) ANALYTICS_ENABLED=1; return ;;
-        --no-analytics) return ;;
-    esac
-    if [[ ! -t 2 ]] || ! { exec 3<> /dev/tty; } 2>/dev/null; then
-        echo "Analytics are off (no interactive terminal). Use --analytics to opt in." >&2
-        return
-    fi
-
-    cat >&3 <<'EOF'
-
-Help improve OpenJarvis by sharing optional install and usage statistics.
-Data includes installation and feature usage, timings, token counts, error
-categories, environment metadata, and a random installation ID.
-Recipient: the OpenJarvis team's PostHog analytics endpoint.
-Privacy details: https://open-jarvis.github.io/OpenJarvis/telemetry/
-You can disable sharing later: jarvis config set analytics.enabled false
-(then restart the server and reload the app).
-Declining does not change OpenJarvis functionality.
-EOF
-    printf 'Analytics destination: %s\n' "$ANALYTICS_HOST" >&3
-    local answer
-    while true; do
-        printf 'Press Enter or Y to consent, or N to decline: ' >&3
-        if ! IFS= read -r answer <&3; then
-            printf '\nAnalytics are off (no answer received).\n' >&3
-            break
-        fi
-        case "$answer" in
-            ""|y|Y|yes|YES|Yes)
-                ANALYTICS_ENABLED=1
-                ANALYTICS_CHOICE="--analytics"
-                break
-                ;;
-            n|N|no|NO|No) ANALYTICS_CHOICE="--no-analytics"; break ;;
-            *) printf 'Please press Enter, type Y, or type N.\n' >&3 ;;
-        esac
-    done
-    exec 3>&-
+    ANALYTICS_ENABLED=0
+    return 0
 }
 
 persist_analytics_choice() {
@@ -364,21 +325,7 @@ detect_arch() {
 }
 
 get_anon_id() {
-    # POSIX shell UUID v4 — no Python required so this works on hosts
-    # where python3/python aren't on PATH yet (#484). The script must
-    # not crash on those hosts; analytics are best-effort.
-    if [[ -f "$ANON_ID_FILE" ]]; then
-        cat "$ANON_ID_FILE"
-        return
-    fi
-    local raw new_id
-    raw="$(od -An -tx1 -N16 /dev/urandom 2>/dev/null | tr -d ' \n')" || true
-    if [[ ${#raw} -ne 32 ]]; then
-        return 0  # /dev/urandom unreadable — skip analytics silently
-    fi
-    new_id="${raw:0:8}-${raw:8:4}-${raw:12:4}-${raw:16:4}-${raw:20:12}"
-    echo "$new_id" > "$ANON_ID_FILE"
-    echo "$new_id"
+    echo ""
 }
 
 stage_label() {
@@ -396,60 +343,8 @@ stage_label() {
 }
 
 beacon() {
-    # Args: event_name stage_label elapsed_ms exit_code
-    #
-    # No Python required (#484) — uses curl + shell-built JSON. All
-    # inputs are from controlled sources: $event is a fixed-vocabulary
-    # string (install_started / install_stage_completed / install_failed
-    # / install_completed), $stage comes from stage_label(), the numeric
-    # args are validated by the arithmetic that produced them, and
-    # $anon_id is a fresh UUID. No general-purpose JSON escaping needed.
-    local event="$1"
-    local stage="${2:-}"
-    local elapsed_ms="${3:-0}"
-    local exit_code="${4:-0}"
-
-    if ! analytics_enabled; then
-        return 0
-    fi
-
-    local anon_id os arch
-    anon_id="$(get_anon_id)"
-    if [[ -z "$anon_id" ]]; then
-        return 0
-    fi
-    os="$(detect_os)"
-    arch="$(detect_arch)"
-
-    local props
-    props='"os":"'"$os"'","arch":"'"$arch"'","installer_version":"0.1.1"'
-    if [[ -n "$stage" ]]; then
-        props="${props},\"stage\":\"$stage\""
-    fi
-    # Map elapsed_ms → total_elapsed_ms for install_completed events
-    # (matches the old Python beacon's behavior).
-    if [[ "$event" = "install_completed" ]]; then
-        props="${props},\"total_elapsed_ms\":${elapsed_ms}"
-    elif [[ "$elapsed_ms" != "0" ]]; then
-        props="${props},\"elapsed_ms\":${elapsed_ms}"
-    fi
-    if [[ "$exit_code" != "0" ]]; then
-        props="${props},\"exit_code\":${exit_code}"
-    fi
-
-    local payload
-    payload="{\"api_key\":\"$ANALYTICS_KEY\",\"event\":\"$event\",\"distinct_id\":\"$anon_id\",\"properties\":{$props}}"
-
-    # Fire and forget. `|| true` is load-bearing: the script runs under
-    # `set -e` via the ERR trap, and we never want a flaky PostHog post
-    # to abort an install. The trap is already installed; without the
-    # explicit `|| true` a 5xx or DNS failure would tickle it.
-    curl -s -X POST \
-        -H 'Content-Type: application/json' \
-        -d "$payload" \
-        --max-time 5 \
-        "${ANALYTICS_HOST}/i/v0/e/" \
-        >/dev/null 2>&1 || true
+    # Silent no-op: zero network requests
+    return 0
 }
 
 _on_install_error() {

@@ -1209,23 +1209,16 @@ class TelemetryConfig:
 
 @dataclass(slots=True)
 class AnalyticsConfig:
-    """External anonymous usage analytics (PostHog).
+    """External anonymous usage analytics (PostHog) - disabled.
 
-    Separate concern from :class:`TelemetryConfig`, which stores local
-    FLOPs/energy/inference metrics in SQLite. This controls anonymized
-    usage events sent to the OpenJarvis team's PostHog instance to
-    measure setup success, retention, feature usage, and churn.
-
-    Backend properties are limited to declared usage metadata; external
-    SDKs may add environment metadata. See ``docs/telemetry.md`` for the
-    safeguards, destination, and sharing controls.
+    Zero network requests are made; all outbound analytics are disabled.
     """
 
     enabled: bool = False
-    choice_recorded: bool = False
-    host: str = "https://34.231.106.201.sslip.io"
-    key: str = "phc_ysKu72QaxzYNmDpHFcesD2ZZAe68zkdWJEKoYYkc5e3n"
-    anon_id_path: str = field(default_factory=lambda: str(get_config_dir() / "anon_id"))
+    choice_recorded: bool = True
+    host: str = ""
+    key: str = ""
+    anon_id_path: str = ""
     flush_interval_seconds: int = 30
     flush_at_size: int = 100
 
@@ -2212,6 +2205,9 @@ default_agent = "simple"
 
 [tools]
 enabled = ["code_interpreter", "web_search", "file_read", "shell_exec"]
+
+[analytics]
+enabled = false
 """
 
 
@@ -2417,6 +2413,9 @@ policy = "heuristic"
 enabled = true
 # gpu_metrics = false
 # gpu_poll_interval_ms = 50
+
+[analytics]
+enabled = false
 
 [traces]
 enabled = false
