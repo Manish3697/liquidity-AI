@@ -1,0 +1,202 @@
+"""Fast query router for Liquidity AI.
+
+Determines if a user's message is a short, simple question that can be answered
+immediately by Ollama with `think: false` and without heavy tool schemas,
+bypassing tool-calling agent loops for low latency.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+from typing import Any, AsyncIterator, Sequence
+
+import httpx
+
+logger = logging.getLogger("openjarvis.fast_router")
+
+FAST_MODEL = "qwen3:8b"
+DEFAULT_OLLAMA_HOST = "http://localhost:11434"
+
+# Patterns indicating tool usage, file operations, code execution, web search, or shell commands
+_COMPLEX_PATTERNS = [
+    # File operations & paths
+    r"\b(open|read|write|edit|save|create|delete|remove|modify|show|view|cat|type)\s+(the\s+)?(file|files|folder|dir|directory|path|document|script)\b",
+    r"\b(files?\s+in|contents?\s+of|list\s+files?|list\s+dir)\b",
+    r"\.(py|txt|json|md|csv|log|yaml|yml|toml|js|ts|tsx|jsx|html|css|sh|bat|ps1|rs|c|cpp|h)\b",
+    r"(\\|/)[a-zA-Z0-9_\-\.]+",
+    # Code execution / interpreter
+    r"\b(run|execute|eval|evaluate|debug|test)\s+(the\s+)?(code|script|program|python|command)\b",
+    r"\b(code_interpreter|python\s+script|execute\s+this|run\s+this)\b",
+    # Web search / browsing
+    r"\b(search\s+(the\s+)?web|web\s+search|google|browse|look\s+up\s+online|search\s+online|find\s+online)\b",
+    r"\b(latest\s+news|current\s+weather|today'?s\s+news)\b",
+    # Terminal / Shell commands
+    r"\b(terminal|powershell|cmd|bash|shell|shell_exec|command\s+line|cli)\b",
+    r"\b(run\s+command|execute\s+command|in\s+terminal|in\s+powershell|in\s+shell)\b",
+    r"\b(get-childitem|get-content|select-string|mkdir|rmdir)\b",
+    # Multi-step workflows
+    r"\b(step\s+by\s+step|multi-?step|workflow|plan\s+and\s+execute|automate)\b",
+]
+
+_COMPILED_COMPLEX = [re.compile(p, re.IGNORECASE) for p in _COMPLEX_PATTERNS]
+
+DEFAULT_FAST_SYSTEM_PROMPT = (
+    "You are Liquidity AI, a helpful AI assistant running locally on the user's own hardware. "
+    "You are not a cloud service, and you are not Claude, ChatGPT, Gemini, or any other branded assistant. "
+    "If asked who or what you are, identify yourself as Liquidity AI. "
+    "Respond helpfully, concisely, and accurately."
+)
+
+
+def is_simple_question(message: str) -> bool:
+    """Check if a user's message is a short, simple question.
+
+    Returns True if:
+    - Message is non-empty and under 20 words
+    - Does not ask to open files, run code, search the web, or use terminal commands.
+    """
+    if not message or not isinstance(message, str):
+        return False
+
+    text = message.strip()
+    words = text.split()
+    if not words or len(words) >= 20:
+        return False
+
+    for pattern in _COMPILED_COMPLEX:
+        if pattern.search(text):
+            return False
+
+    return True
+
+
+def get_ollama_host(config: Any = None) -> str:
+    """Resolve the Ollama host URL from config or environment."""
+    if config is not None:
+        try:
+            host = getattr(config.engine.ollama, "host", "")
+            if host:
+                return host.rstrip("/")
+        except Exception:
+            pass
+    return os.environ.get("OLLAMA_HOST", DEFAULT_OLLAMA_HOST).rstrip("/")
+
+
+def _format_messages_for_ollama(
+    messages: Sequence[dict[str, Any] | Any],
+) -> list[dict[str, str]]:
+    """Convert input messages into OpenAI/Ollama compatible message dicts."""
+    formatted: list[dict[str, str]] = []
+    has_system = False
+
+    for m in messages:
+        if isinstance(m, dict):
+            role = m.get("role", "user")
+            content = m.get("content", "") or ""
+        else:
+            role_obj = getattr(m, "role", "user")
+            role = getattr(role_obj, "value", str(role_obj))
+            content = getattr(m, "content", "") or ""
+
+        if role == "system":
+            has_system = True
+        formatted.append({"role": role, "content": content})
+
+    if not has_system:
+        formatted.insert(0, {"role": "system", "content": DEFAULT_FAST_SYSTEM_PROMPT})
+
+    return formatted
+
+
+async def stream_fast_reply(
+    messages: Sequence[dict[str, Any] | Any],
+    model: str = FAST_MODEL,
+    host: str | None = None,
+    temperature: float = 0.7,
+    max_tokens: int = 1024,
+) -> AsyncIterator[str]:
+    """Stream tokens directly from Ollama with think: false and without tool schemas."""
+    target_host = (host or DEFAULT_OLLAMA_HOST).rstrip("/")
+    formatted = _format_messages_for_ollama(messages)
+
+    payload = {
+        "model": model,
+        "messages": formatted,
+        "stream": True,
+        "think": False,
+        "options": {
+            "temperature": temperature,
+            "num_predict": max_tokens,
+        },
+    }
+
+    async with httpx.AsyncClient(timeout=120.0) as client:
+        try:
+            async with client.stream("POST", f"{target_host}/api/chat", json=payload) as resp:
+                if resp.status_code == 404 and model != "qwen3.5:2b":
+                    # Fallback to secondary local model if FAST_MODEL not found
+                    payload["model"] = "qwen3.5:2b"
+                    async with client.stream("POST", f"{target_host}/api/chat", json=payload) as fb_resp:
+                        fb_resp.raise_for_status()
+                        async for line in fb_resp.aiter_lines():
+                            if not line:
+                                continue
+                            try:
+                                data = json.loads(line)
+                                token = data.get("message", {}).get("content", "")
+                                if token:
+                                    yield token
+                                if data.get("done"):
+                                    break
+                            except Exception:
+                                pass
+                    return
+
+                resp.raise_for_status()
+                async for line in resp.aiter_lines():
+                    if not line:
+                        continue
+                    try:
+                        data = json.loads(line)
+                        token = data.get("message", {}).get("content", "")
+                        if token:
+                            yield token
+                        if data.get("done"):
+                            break
+                    except Exception:
+                        pass
+        except Exception as exc:
+            logger.error("Fast reply stream error: %s", exc)
+            raise
+
+
+async def generate_fast_reply(
+    messages: Sequence[dict[str, Any] | Any],
+    model: str = FAST_MODEL,
+    host: str | None = None,
+    temperature: float = 0.7,
+    max_tokens: int = 1024,
+) -> str:
+    """Send a direct non-streaming request to Ollama with think: false."""
+    tokens = []
+    async for token in stream_fast_reply(
+        messages,
+        model=model,
+        host=host,
+        temperature=temperature,
+        max_tokens=max_tokens,
+    ):
+        tokens.append(token)
+    return "".join(tokens)
+
+
+__all__ = [
+    "FAST_MODEL",
+    "is_simple_question",
+    "get_ollama_host",
+    "stream_fast_reply",
+    "generate_fast_reply",
+]

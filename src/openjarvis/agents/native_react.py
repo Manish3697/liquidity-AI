@@ -51,6 +51,9 @@ the response can take one of two forms:
   3. DO NOT call the same skill again — you already have its instructions
   4. Synthesize a Final Answer from what you learned
 
+# Operating System & Commands
+On Windows, ALWAYS use Windows PowerShell commands (such as Get-ChildItem instead of Linux ls, Get-Content instead of cat, Select-String instead of grep) when using shell tools. Do not use Linux ls.
+
 {skill_examples}{tool_descriptions}"""
 
 

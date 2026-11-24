@@ -275,6 +275,43 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                 exc_info=True,
             )
 
+    # Fast path for simple questions (under 20 words, no file/code/web/terminal operations)
+    # Routes directly to Ollama qwen3:8b with think: false and without heavy tool schemas.
+    from openjarvis.core.fast_router import (
+        FAST_MODEL,
+        get_ollama_host,
+        is_simple_question,
+    )
+
+    ollama_host = get_ollama_host(config)
+    is_simple = not request_body.tools and is_simple_question(query_text_for_complexity)
+
+    if is_simple:
+        try:
+            if request_body.stream:
+                return await _handle_fast_stream(
+                    request_body,
+                    ollama_host,
+                    app_config=config,
+                    bus=getattr(request.app.state, "bus", None),
+                    memory_service=getattr(request.app.state, "memory_service", None),
+                    complexity_info=complexity_info,
+                )
+            else:
+                return await _handle_fast_direct(
+                    request_body,
+                    ollama_host,
+                    app_config=config,
+                    bus=getattr(request.app.state, "bus", None),
+                    memory_service=getattr(request.app.state, "memory_service", None),
+                    complexity_info=complexity_info,
+                )
+        except Exception:
+            logging.getLogger("openjarvis.server").warning(
+                "Fast query routing to Ollama failed, falling back to agent",
+                exc_info=True,
+            )
+
     if request_body.stream:
         # When the client passes `tools`, stream the model's raw
         # OpenAI-compat function-calling decision directly from the engine
@@ -646,6 +683,164 @@ def _get_agent_model_lock(agent: Any) -> threading.Lock:
         return lock
 
 
+async def _handle_fast_direct(
+    req: ChatCompletionRequest,
+    ollama_host: str,
+    *,
+    app_config=None,
+    bus=None,
+    memory_service=None,
+    complexity_info=None,
+) -> ChatCompletionResponse:
+    """Handle a simple question directly through Ollama with think: false."""
+    from openjarvis.core.fast_router import FAST_MODEL, generate_fast_reply
+    from openjarvis.server.models import (
+        ChatCompletionResponse,
+        Choice,
+        ChoiceMessage,
+        UsageInfo,
+    )
+
+    model = req.model if req.model and not req.model.startswith("cloud/") else FAST_MODEL
+
+    query_text = ""
+    for m in reversed(req.messages):
+        if m.role == "user" and m.content:
+            query_text = m.content
+            break
+
+    content = await generate_fast_reply(
+        req.messages,
+        model=model,
+        host=ollama_host,
+        temperature=req.temperature if req.temperature is not None else 0.7,
+        max_tokens=req.max_tokens if req.max_tokens is not None else 1024,
+    )
+
+    if content:
+        _record_completed_exchange(
+            memory_service,
+            query_text,
+            content,
+            bus=bus,
+            source="server.chat.fast_direct",
+        )
+
+    choice_msg = ChoiceMessage(role="assistant", content=content)
+    return ChatCompletionResponse(
+        model=model,
+        choices=[Choice(message=choice_msg, finish_reason="stop")],
+        usage=UsageInfo(
+            prompt_tokens=len(query_text.split()),
+            completion_tokens=len(content.split()),
+            total_tokens=len(query_text.split()) + len(content.split()),
+        ),
+        complexity=complexity_info,
+    )
+
+
+async def _handle_fast_stream(
+    req: ChatCompletionRequest,
+    ollama_host: str,
+    *,
+    app_config=None,
+    bus=None,
+    memory_service=None,
+    complexity_info=None,
+):
+    """Stream a simple question directly from Ollama with think: false."""
+    import json as _json
+
+    from openjarvis.core.fast_router import FAST_MODEL, stream_fast_reply
+    from openjarvis.server.models import (
+        ChatCompletionChunk,
+        DeltaMessage,
+        StreamChoice,
+    )
+
+    model = req.model if req.model and not req.model.startswith("cloud/") else FAST_MODEL
+    chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+
+    query_text = ""
+    for m in reversed(req.messages):
+        if m.role == "user" and m.content:
+            query_text = m.content
+            break
+
+    async def generate():
+        first_chunk = ChatCompletionChunk(
+            id=chunk_id,
+            model=model,
+            choices=[StreamChoice(delta=DeltaMessage(role="assistant"))],
+        )
+        yield f"data: {first_chunk.model_dump_json()}\n\n"
+
+        full_content = ""
+        try:
+            async for token in stream_fast_reply(
+                req.messages,
+                model=model,
+                host=ollama_host,
+                temperature=req.temperature if req.temperature is not None else 0.7,
+                max_tokens=req.max_tokens if req.max_tokens is not None else 1024,
+            ):
+                full_content += token
+                chunk = ChatCompletionChunk(
+                    id=chunk_id,
+                    model=model,
+                    choices=[StreamChoice(delta=DeltaMessage(content=token))],
+                )
+                yield f"data: {chunk.model_dump_json()}\n\n"
+        except Exception as exc:
+            logging.getLogger("openjarvis.server").error(
+                "Fast stream error: %s",
+                exc,
+                exc_info=True,
+            )
+            error_chunk = ChatCompletionChunk(
+                id=chunk_id,
+                model=model,
+                choices=[
+                    StreamChoice(
+                        delta=DeltaMessage(content=f"\n\nError: {exc}"),
+                        finish_reason="stop",
+                    )
+                ],
+            )
+            yield f"data: {error_chunk.model_dump_json()}\n\n"
+            yield "data: [DONE]\n\n"
+            return
+
+        finish_data = ChatCompletionChunk(
+            id=chunk_id,
+            model=model,
+            choices=[StreamChoice(delta=DeltaMessage(), finish_reason="stop")],
+        )
+        finish_dict = _json.loads(finish_data.model_dump_json())
+        finish_dict.setdefault("telemetry", {})
+        finish_dict["telemetry"]["engine"] = "ollama"
+        finish_dict["telemetry"]["fast_path"] = True
+        if complexity_info is not None:
+            finish_dict["complexity"] = complexity_info.model_dump()
+        yield f"data: {_json.dumps(finish_dict)}\n\n"
+
+        if full_content:
+            _record_completed_exchange(
+                memory_service,
+                query_text,
+                full_content,
+                bus=bus,
+                source="server.chat.fast_stream",
+            )
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
+    )
+
+
 def _handle_agent(
     agent,
     model: str,
@@ -672,6 +867,19 @@ def _handle_agent(
         prior = _to_messages(req.messages[:-1])
         for m in prior:
             ctx.conversation.add(m)
+
+    # Windows PowerShell reminder for shell & tool commands
+    import platform
+    if platform.system() == "Windows":
+        from openjarvis.core.types import Message, Role
+        ps_reminder = (
+            "Operating System Reminder: This system runs Windows. When executing shell "
+            "or terminal commands, ALWAYS use Windows PowerShell commands (such as "
+            "Get-ChildItem instead of Linux ls, Get-Content instead of cat, "
+            "Select-String instead of grep). Do not use Linux ls."
+        )
+        if not any(ps_reminder in (m.text or "") for m in ctx.conversation.messages):
+            ctx.conversation.add(Message(role=Role.SYSTEM, content=ps_reminder))
 
     # Last message is the input
     input_text = req.messages[-1].content if req.messages else ""
