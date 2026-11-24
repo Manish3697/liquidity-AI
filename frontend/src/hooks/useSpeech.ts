@@ -22,6 +22,10 @@ export function useSpeech() {
   const startRecording = useCallback(async (): Promise<void> => {
     setError(null);
 
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+      return;
+    }
+
     if (!navigator.mediaDevices?.getUserMedia) {
       setError('Microphone not supported in this browser');
       return;
@@ -50,10 +54,10 @@ export function useSpeech() {
   }, []);
 
   const stopRecording = useCallback(async (): Promise<string> => {
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve) => {
       const recorder = mediaRecorderRef.current;
       if (!recorder || recorder.state !== 'recording') {
-        reject(new Error('Not recording'));
+        resolve('');
         return;
       }
 
@@ -76,7 +80,7 @@ export function useSpeech() {
           setState('idle');
           const msg = err instanceof Error ? err.message : 'Transcription failed';
           setError(msg);
-          reject(err);
+          resolve('');
         }
       };
 

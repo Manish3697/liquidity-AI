@@ -4,14 +4,7 @@ import { toSpeakableText } from './message-text';
 
 export type TtsState = 'idle' | 'loading' | 'speaking';
 
-/**
- * Voice output is a single shared resource: one utterance at a time, for the
- * whole app. The state lives in one store rather than per component, because a
- * per-component hook would give every message its own audio element -- two
- * replies would then talk over each other, and autoplay would make that the
- * normal case rather than the exception.
- */
-interface TtsStore {
+export interface TtsStore {
   state: TtsState;
   /** id of the message currently loading or speaking, if any. */
   speakingId: string | null;
@@ -26,15 +19,81 @@ interface TtsStore {
   stop: () => void;
   ensureHealth: () => Promise<void>;
   markAutoSpoken: (id: string) => void;
+
+  // Sentence-chunked streaming API
+  startStream: (id?: string) => void;
+  pushStreamDelta: (delta: string) => void;
+  finishStream: () => void;
+  setOnPlaybackFinished: (cb: (() => void) | null) => void;
 }
 
-// Playback handles are not render state -- keeping them out of the store avoids
-// re-rendering every subscriber when an audio element is swapped.
+// ---------------------------------------------------------------------------
+// Web Audio API & Frequency Analyser Node
+// ---------------------------------------------------------------------------
+
+let audioContext: AudioContext | null = null;
+let ttsAnalyser: AnalyserNode | null = null;
+
+export function getTtsAnalyser(): AnalyserNode | null {
+  return ttsAnalyser;
+}
+
+function connectAudioToVisualizer(el: HTMLAudioElement): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    if (typeof HTMLMediaElement === 'undefined' || !(el instanceof HTMLMediaElement)) return;
+
+    if (!audioContext) {
+      audioContext = new AudioCtx();
+    }
+    if (audioContext.state === 'suspended') {
+      void audioContext.resume();
+    }
+    if (!ttsAnalyser && audioContext) {
+      ttsAnalyser = audioContext.createAnalyser();
+      ttsAnalyser.fftSize = 64;
+      ttsAnalyser.smoothingTimeConstant = 0.8;
+      ttsAnalyser.connect(audioContext.destination);
+    }
+    if (ttsAnalyser && audioContext) {
+      const source = audioContext.createMediaElementSource(el);
+      source.connect(ttsAnalyser);
+    }
+  } catch {
+    // If Web Audio routing fails, el will play directly through default device
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Playback and Queue State
+// ---------------------------------------------------------------------------
+
 let audio: HTMLAudioElement | null = null;
 let objectUrl: string | null = null;
+const activeObjectUrls = new Set<string>();
 let controller: AbortController | null = null;
 let token = 0;
 let healthProbe: Promise<void> | null = null;
+let onPlaybackFinishedCallback: (() => void) | null = null;
+
+// Streaming queue state
+interface QueuedSentence {
+  text: string;
+  blobPromise: Promise<Blob>;
+  abortController: AbortController;
+}
+
+let streamActive = false;
+let streamSpeakingId: string | null = null;
+let streamBuffer = '';
+let insideThink = false;
+let sentenceQueue: QueuedSentence[] = [];
+let queuePlaying = false;
+let streamEnded = false;
 
 /** Only a stream ending in the active conversation may trigger autoplay. */
 export function shouldAutoplayFinishedReply(
@@ -44,33 +103,148 @@ export function shouldAutoplayFinishedReply(
   lastMessage: { id: string; role: string } | undefined,
   autoSpokenId: string | null,
 ): boolean {
-  return previousStreamingConversationId !== null
-    && previousStreamingConversationId === activeId
-    && !streamIsActive
-    && lastMessage !== undefined
-    && lastMessage.role === 'assistant'
-    && lastMessage.id !== autoSpokenId;
+  return (
+    previousStreamingConversationId !== null &&
+    previousStreamingConversationId === activeId &&
+    !streamIsActive &&
+    lastMessage !== undefined &&
+    lastMessage.role === 'assistant' &&
+    lastMessage.id !== autoSpokenId
+  );
 }
 
 function teardown(): void {
+  streamActive = false;
+  streamEnded = false;
+  queuePlaying = false;
+  streamBuffer = '';
+  insideThink = false;
+
+  for (const item of sentenceQueue) {
+    try {
+      item.abortController.abort();
+    } catch {}
+  }
+  sentenceQueue = [];
+
   if (audio) {
-    // Detach first: clearing src re-runs the media load algorithm, which fails
-    // on an empty source and dispatches an `error` event. With the handler
-    // still attached that surfaces as a bogus "Playback failed" after every
-    // successful utterance.
     audio.onended = null;
     audio.onerror = null;
-    audio.pause();
+    try {
+      audio.pause();
+    } catch {}
     audio.src = '';
     audio = null;
   }
-  if (objectUrl) {
-    URL.revokeObjectURL(objectUrl);
-    objectUrl = null;
+
+  for (const u of activeObjectUrls) {
+    try {
+      URL.revokeObjectURL(u);
+    } catch {}
   }
+  activeObjectUrls.clear();
+  objectUrl = null;
+
   if (controller) {
     controller.abort();
     controller = null;
+  }
+}
+
+function filterThinkTagsFromDelta(delta: string): string {
+  let output = '';
+  let i = 0;
+  while (i < delta.length) {
+    if (insideThink) {
+      const closeIdx = delta.indexOf('</think>', i);
+      if (closeIdx !== -1) {
+        insideThink = false;
+        i = closeIdx + 8; // skip '</think>'
+      } else {
+        break; // remaining characters all inside <think>
+      }
+    } else {
+      const openIdx = delta.indexOf('<think>', i);
+      if (openIdx !== -1) {
+        output += delta.slice(i, openIdx);
+        insideThink = true;
+        i = openIdx + 7; // skip '<think>'
+      } else {
+        output += delta.slice(i);
+        break;
+      }
+    }
+  }
+  return output;
+}
+
+function enqueueSentence(text: string, currentToken: number): void {
+  const clean = toSpeakableText(text);
+  if (!clean || clean.length < 2) return;
+
+  const ac = new AbortController();
+  const blobPromise = synthesizeSpeech(clean, { signal: ac.signal });
+  sentenceQueue.push({ text: clean, blobPromise, abortController: ac });
+
+  void processQueue(currentToken);
+}
+
+async function processQueue(expectedToken: number): Promise<void> {
+  if (queuePlaying) return;
+  if (expectedToken !== token) return;
+
+  if (sentenceQueue.length === 0) {
+    if (streamEnded) {
+      teardown();
+      useTtsStore.setState({ state: 'idle', speakingId: null });
+      if (onPlaybackFinishedCallback) {
+        onPlaybackFinishedCallback();
+      }
+    }
+    return;
+  }
+
+  queuePlaying = true;
+  const item = sentenceQueue.shift()!;
+
+  try {
+    const blob = await item.blobPromise;
+    if (expectedToken !== token) {
+      queuePlaying = false;
+      return;
+    }
+
+    const url = URL.createObjectURL(blob);
+    activeObjectUrls.add(url);
+    objectUrl = url;
+
+    const el = new Audio(url);
+    audio = el;
+    connectAudioToVisualizer(el);
+
+    el.onended = () => {
+      if (expectedToken !== token) return;
+      queuePlaying = false;
+      void processQueue(expectedToken);
+    };
+
+    el.onerror = () => {
+      if (expectedToken !== token) return;
+      queuePlaying = false;
+      void processQueue(expectedToken);
+    };
+
+    await el.play();
+    if (expectedToken === token) {
+      useTtsStore.setState({ state: 'speaking', speakingId: streamSpeakingId });
+    }
+  } catch {
+    if (expectedToken !== token) {
+      queuePlaying = false;
+      return;
+    }
+    queuePlaying = false;
+    void processQueue(expectedToken);
   }
 }
 
@@ -98,12 +272,63 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
 
   markAutoSpoken: (id: string) => set({ autoSpokenId: id }),
 
+  startStream: (id?: string) => {
+    token += 1;
+    teardown();
+
+    streamActive = true;
+    streamEnded = false;
+    streamSpeakingId = id || null;
+    streamBuffer = '';
+    insideThink = false;
+    sentenceQueue = [];
+    queuePlaying = false;
+
+    set({ state: 'loading', speakingId: streamSpeakingId, error: null, errorId: null });
+  },
+
+  pushStreamDelta: (delta: string) => {
+    if (!streamActive) return;
+    const currentToken = token;
+    const filtered = filterThinkTagsFromDelta(delta);
+    if (!filtered) return;
+
+    streamBuffer += filtered;
+
+    // Boundary match for sentences ending in . ! or ? followed by whitespace or line break
+    while (true) {
+      const match = streamBuffer.match(
+        /^([\s\S]*?[a-zA-Z0-9)\]"'][.!?]+)(?:\s+|\n+)([\s\S]*)$/,
+      );
+      if (!match) break;
+      const sentence = match[1];
+      streamBuffer = match[2];
+      enqueueSentence(sentence, currentToken);
+    }
+  },
+
+  finishStream: () => {
+    if (!streamActive) return;
+    const currentToken = token;
+    streamEnded = true;
+
+    const remaining = streamBuffer.trim();
+    streamBuffer = '';
+    if (remaining) {
+      enqueueSentence(remaining, currentToken);
+    } else {
+      void processQueue(currentToken);
+    }
+  },
+
+  setOnPlaybackFinished: (cb: (() => void) | null) => {
+    onPlaybackFinishedCallback = cb;
+  },
+
   speak: async (id: string, text: string) => {
     const trimmed = toSpeakableText(text);
     if (!trimmed) return;
 
-    // Bump before teardown so a synthesis still in flight is both aborted and
-    // fenced off by the token, even if the abort loses the race.
     token += 1;
     const mine = token;
     teardown();
@@ -118,18 +343,26 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
 
       const url = URL.createObjectURL(blob);
       objectUrl = url;
+      activeObjectUrls.add(url);
       const el = new Audio(url);
       audio = el;
+      connectAudioToVisualizer(el);
 
       el.onended = () => {
         if (mine !== token) return;
         teardown();
         set({ state: 'idle', speakingId: null });
+        if (onPlaybackFinishedCallback) {
+          onPlaybackFinishedCallback();
+        }
       };
       el.onerror = () => {
         if (mine !== token) return;
         teardown();
         set({ state: 'idle', speakingId: null, error: 'Playback failed', errorId: id });
+        if (onPlaybackFinishedCallback) {
+          onPlaybackFinishedCallback();
+        }
       };
 
       await el.play();
@@ -159,6 +392,7 @@ export function __resetTtsForTests(): void {
   teardown();
   token = 0;
   healthProbe = null;
+  onPlaybackFinishedCallback = null;
   useTtsStore.setState({
     state: 'idle',
     speakingId: null,

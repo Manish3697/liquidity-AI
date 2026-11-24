@@ -373,10 +373,18 @@ export async function transcribeAudio(audioBlob: Blob, filename = 'recording.web
   }
   const formData = new FormData();
   formData.append('file', audioBlob, filename);
-  const res = await apiFetch(`/v1/speech/transcribe`, {
+  let res = await apiFetch(`/v1/audio/transcriptions`, {
     method: 'POST',
     body: formData,
   });
+  if (!res.ok && res.status === 404) {
+    const fallbackData = new FormData();
+    fallbackData.append('file', audioBlob, filename);
+    res = await apiFetch(`/v1/speech/transcribe`, {
+      method: 'POST',
+      body: fallbackData,
+    });
+  }
   if (!res.ok) {
     let detail = "";
     try {
@@ -402,12 +410,27 @@ export async function synthesizeSpeech(
   text: string,
   opts: { voiceId?: string; speed?: number; signal?: AbortSignal } = {},
 ): Promise<Blob> {
-  const res = await apiFetch(`/v1/speech/synthesize`, {
+  const payload = {
+    input: text,
+    text,
+    voice: opts.voiceId || 'af_heart',
+    voice_id: opts.voiceId,
+    speed: opts.speed ?? 1.0,
+  };
+  let res = await apiFetch(`/v1/audio/speech`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, voice_id: opts.voiceId, speed: opts.speed }),
+    body: JSON.stringify(payload),
     signal: opts.signal,
   });
+  if (!res.ok && res.status === 404) {
+    res = await apiFetch(`/v1/speech/synthesize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, voice_id: opts.voiceId, speed: opts.speed }),
+      signal: opts.signal,
+    });
+  }
   if (!res.ok) {
     let detail = '';
     try {
@@ -422,7 +445,14 @@ export async function synthesizeSpeech(
 }
 
 export async function fetchTtsHealth(): Promise<TtsHealth> {
-  const res = await apiFetch(`/v1/speech/tts/health`);
+  let res = await apiFetch(`/v1/audio/health`);
+  if (res.ok) {
+    try {
+      const data = await res.json();
+      return { available: true, backend: data?.tts?.backend || 'offline-cpu' };
+    } catch {}
+  }
+  res = await apiFetch(`/v1/speech/tts/health`);
   if (!res.ok) return { available: false };
   return res.json();
 }
@@ -435,7 +465,14 @@ export async function fetchSpeechHealth(): Promise<SpeechHealth> {
       return { available: false };
     }
   }
-  const res = await apiFetch(`/v1/speech/health`);
+  let res = await apiFetch(`/v1/audio/health`);
+  if (res.ok) {
+    try {
+      const data = await res.json();
+      return { available: true, backend: data?.stt?.backend || 'faster-whisper' };
+    } catch {}
+  }
+  res = await apiFetch(`/v1/speech/health`);
   if (!res.ok) return { available: false };
   return res.json();
 }

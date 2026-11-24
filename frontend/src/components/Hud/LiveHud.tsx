@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { Mic, MicOff, Square, Send, Sparkles, Volume2, Loader2 } from 'lucide-react';
+import { Mic, MicOff, Square, Send, Sparkles, Volume2, Loader2, Radio } from 'lucide-react';
 import { HologramCore, type HologramState } from '../HologramCore';
 import { useSpeech } from '../../hooks/useSpeech';
 import { useAudioVisualizer } from '../../hooks/useAudioVisualizer';
@@ -10,6 +10,13 @@ import { stripThinkTags } from '../../lib/message-text';
 
 export function LiveHud() {
   const [inputText, setInputText] = useState('');
+  const [isHandsFree, setIsHandsFree] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('liquidity-hands-free') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const inputRef = useRef<HTMLInputElement>(null);
 
   const messages = useAppStore((s) => s.messages);
@@ -23,6 +30,16 @@ export function LiveHud() {
   const isTtsSpeaking = ttsState === 'speaking';
   const isStreaming = streamState.isStreaming && streamState.conversationId === activeId;
 
+  const toggleHandsFree = useCallback(() => {
+    setIsHandsFree((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('liquidity-hands-free', String(next));
+      } catch {}
+      return next;
+    });
+  }, []);
+
   const {
     state: speechState,
     stream: micStream,
@@ -31,6 +48,27 @@ export function LiveHud() {
     isRecording,
     isTranscribing,
   } = useSpeech();
+
+  // Hands-Free conversation loop: when Liquidity AI finishes speaking, auto-resume listening
+  useEffect(() => {
+    if (!isHandsFree) {
+      useTtsStore.getState().setOnPlaybackFinished(null);
+      return;
+    }
+
+    const handlePlaybackFinished = () => {
+      const curStream = useAppStore.getState().streamState;
+      if (!curStream.isStreaming && !isRecording) {
+        void startRecording();
+      }
+    };
+
+    useTtsStore.getState().setOnPlaybackFinished(handlePlaybackFinished);
+
+    return () => {
+      useTtsStore.getState().setOnPlaybackFinished(null);
+    };
+  }, [isHandsFree, isRecording, startRecording]);
 
   // Determine current hologram state:
   // - listening: recording mic input
@@ -232,6 +270,12 @@ export function LiveHud() {
           <span>MODEL: {selectedModel || 'OFFLINE'}</span>
           <span>&middot;</span>
           <span>AUDIO RX: {(audioLevel * 100).toFixed(0)}%</span>
+          {isHandsFree && (
+            <>
+              <span>&middot;</span>
+              <span className="text-cyan-400 font-semibold tracking-wide">AUTO-CONVERSATION</span>
+            </>
+          )}
         </div>
       </div>
 
@@ -331,6 +375,28 @@ export function LiveHud() {
             ) : (
               <Mic size={18} />
             )}
+          </button>
+
+          {/* Hands-Free Auto-Conversation Toggle */}
+          <button
+            onClick={toggleHandsFree}
+            className="relative px-2.5 py-2 rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shrink-0 border text-[11px] font-mono tracking-wider"
+            style={{
+              background: isHandsFree
+                ? 'rgba(0, 240, 255, 0.15)'
+                : 'var(--color-bg-secondary)',
+              borderColor: isHandsFree ? 'var(--color-accent)' : 'var(--color-border)',
+              color: isHandsFree ? 'var(--color-accent)' : 'var(--color-text-secondary)',
+              boxShadow: isHandsFree ? '0 0 15px rgba(0, 240, 255, 0.2)' : 'none',
+            }}
+            title={
+              isHandsFree
+                ? 'Hands-Free Mode: ACTIVE (listens automatically after AI finishes speaking)'
+                : 'Hands-Free Mode: OFF (click to enable continuous conversation)'
+            }
+          >
+            <Radio size={14} className={isHandsFree ? 'animate-pulse text-cyan-400' : ''} />
+            <span className="hidden sm:inline">HANDS-FREE</span>
           </button>
 
           {/* Quick HUD Text Input */}

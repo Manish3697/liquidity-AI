@@ -4,6 +4,7 @@ import { streamChat, streamResearch } from './sse';
 import { fetchSavings, getBase, authHeaders } from './api';
 import { serializeToolCallArguments } from './tool-call';
 import { engineFromCompletionChunk, resolveChatEngine } from './chat-telemetry';
+import { useTtsStore } from './tts';
 import type {
   ChatMessage,
   MessageTelemetry,
@@ -26,6 +27,7 @@ export function stopChatStream(): void {
     activeTimer = null;
   }
   useAppStore.getState().resetStream();
+  useTtsStore.getState().stop();
 }
 
 export async function sendChatMessage(content: string): Promise<void> {
@@ -107,6 +109,16 @@ export async function sendChatMessage(content: string): Promise<void> {
       : `Request: "${text.slice(0, 80)}${text.length > 80 ? '...' : ''}" → ${state.selectedModel}`,
   });
 
+  const handsFreeActive =
+    typeof localStorage !== 'undefined' &&
+    localStorage.getItem('liquidity-hands-free') === 'true';
+  const shouldStreamTts =
+    state.viewMode === 'hud' || state.settings.speechEnabled || handsFreeActive;
+
+  if (shouldStreamTts) {
+    useTtsStore.getState().startStream(assistantMsg.id);
+  }
+
   try {
     if (state.deepResearch) {
       for await (const ev of streamResearch(
@@ -161,6 +173,9 @@ export async function sendChatMessage(content: string): Promise<void> {
         } else if (ev.type === 'synthesis') {
           if (!ttftMs) ttftMs = Date.now() - startTime;
           accumulatedContent += ev.text;
+          if (shouldStreamTts) {
+            useTtsStore.getState().pushStreamDelta(ev.text);
+          }
           state.setStreamState({ content: accumulatedContent, phase: '' });
           const now = Date.now();
           if (now - lastFlush >= 80) {
@@ -254,6 +269,9 @@ export async function sendChatMessage(content: string): Promise<void> {
             if (delta?.content) {
               if (!ttftMs) ttftMs = Date.now() - startTime;
               accumulatedContent += delta.content;
+              if (shouldStreamTts) {
+                useTtsStore.getState().pushStreamDelta(delta.content);
+              }
               state.setStreamState({ content: accumulatedContent, phase: '' });
 
               const now = Date.now();
@@ -285,6 +303,9 @@ export async function sendChatMessage(content: string): Promise<void> {
       });
     }
   } finally {
+    if (shouldStreamTts) {
+      useTtsStore.getState().finishStream();
+    }
     if (!accumulatedContent) {
       accumulatedContent = 'No response was generated. Please try again.';
     }

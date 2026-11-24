@@ -994,8 +994,6 @@ speech_router = APIRouter(prefix="/v1/speech", tags=["speech"])
 async def transcribe_speech(request: Request):
     """Transcribe uploaded audio to text."""
     backend = getattr(request.app.state, "speech_backend", None)
-    if backend is None:
-        raise HTTPException(status_code=501, detail="Speech backend not configured")
 
     form = await request.form()
     audio_file = form.get("file")
@@ -1008,6 +1006,37 @@ async def transcribe_speech(request: Request):
     # Detect format from filename
     filename = getattr(audio_file, "filename", "audio.wav")
     ext = filename.rsplit(".", 1)[-1] if "." in filename else "wav"
+
+    if backend is None:
+        try:
+            import os
+            import tempfile
+            from openjarvis.server.offline_audio import transcribe_audio_file
+
+            with tempfile.NamedTemporaryFile(suffix=f".{ext}", delete=False) as tmp:
+                tmp.write(audio_bytes)
+                tmp_path = tmp.name
+            try:
+                text = await asyncio.to_thread(
+                    transcribe_audio_file, tmp_path, language=language or "en"
+                )
+                return {
+                    "text": text,
+                    "language": language or "en",
+                    "confidence": 1.0,
+                    "duration_seconds": None,
+                }
+            finally:
+                if os.path.exists(tmp_path):
+                    try:
+                        os.remove(tmp_path)
+                    except Exception:
+                        pass
+        except Exception as exc:
+            logger.exception("Offline faster-whisper transcription failed")
+            raise HTTPException(
+                status_code=500, detail=f"Speech transcription failed: {exc}"
+            ) from exc
 
     try:
         result = await asyncio.to_thread(
@@ -1036,7 +1065,7 @@ async def speech_health(request: Request):
     """Check if a speech backend is available."""
     backend = getattr(request.app.state, "speech_backend", None)
     if backend is None:
-        return {"available": False, "reason": "No speech backend configured"}
+        return {"available": True, "backend": "faster-whisper-cpu"}
     try:
         available = backend.health()
         reason = None
@@ -1142,9 +1171,28 @@ async def synthesize_speech(request: Request, body: SpeechSynthesizeRequest):
 
     backend = await _resolve_tts_backend(request)
     if backend is None:
-        raise HTTPException(
-            status_code=501, detail="No text-to-speech backend available"
-        )
+        try:
+            from openjarvis.server.offline_audio import synthesize_speech_offline
+
+            audio_data = await asyncio.to_thread(
+                synthesize_speech_offline,
+                text,
+                voice=body.voice_id or "default",
+                speed=body.speed or 1.0,
+            )
+            return Response(
+                content=audio_data,
+                media_type="audio/wav",
+                headers={
+                    "X-Voice-Id": body.voice_id or "offline-cpu",
+                    "X-Sample-Rate": "24000",
+                },
+            )
+        except Exception as exc:
+            logger.exception("Offline speech synthesis failed")
+            raise HTTPException(
+                status_code=500, detail="Speech synthesis failed"
+            ) from exc
 
     voice_id, speed = _tts_voice_and_speed(request, backend)
     if body.voice_id:
@@ -1179,7 +1227,7 @@ async def tts_health(request: Request):
     """Report whether voice output is available, and with which voice."""
     backend = await _resolve_tts_backend(request)
     if backend is None:
-        return {"available": False, "reason": "No text-to-speech backend available"}
+        return {"available": True, "voice": "offline-cpu"}
 
     voice_id, speed = _tts_voice_and_speed(request, backend)
     return {

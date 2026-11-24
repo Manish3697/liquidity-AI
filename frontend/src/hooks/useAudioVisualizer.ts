@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { getTtsAnalyser } from '../lib/tts';
 
 export interface AudioVisualizerData {
   audioLevel: number; // 0.0 to 1.0
@@ -87,21 +88,55 @@ export function useAudioVisualizer(
           frequencyData: freqs,
         });
       } else if (isSpeaking) {
-        // Dynamic speech ripple synthesis simulating real-time voice frequencies
-        const t = time * 0.005;
-        const speechEnvelope = Math.max(0.15, (Math.sin(t * 3.5) * 0.5 + 0.5) * (Math.sin(t * 1.8) * 0.3 + 0.7));
-        smoothLevelRef.current += (speechEnvelope * 0.75 - smoothLevelRef.current) * 0.25;
+        const ttsAnalyser = getTtsAnalyser();
+        let handledByRealAudio = false;
 
-        const freqs: number[] = [];
-        for (let i = 0; i < 32; i++) {
-          const harmonic = Math.sin(t * 6 + i * 0.4) * 0.3 + Math.cos(t * 4 + i * 0.2) * 0.3 + 0.4;
-          freqs.push(Math.min(1.0, Math.max(0.05, harmonic * smoothLevelRef.current)));
+        if (ttsAnalyser) {
+          try {
+            ttsAnalyser.getByteFrequencyData(buffer);
+            let sum = 0;
+            const freqs: number[] = [];
+            for (let i = 0; i < buffer.length; i++) {
+              const val = buffer[i] / 255;
+              freqs.push(val);
+              sum += val;
+            }
+            const rawAvg = sum / buffer.length;
+            if (rawAvg > 0.005) {
+              handledByRealAudio = true;
+              const targetLevel = Math.min(1.0, rawAvg * 3.0);
+              smoothLevelRef.current += (targetLevel - smoothLevelRef.current) * 0.45;
+              setData({
+                audioLevel: Math.max(0.08, smoothLevelRef.current),
+                frequencyData: freqs,
+              });
+            }
+          } catch {
+            handledByRealAudio = false;
+          }
         }
 
-        setData({
-          audioLevel: smoothLevelRef.current,
-          frequencyData: freqs,
-        });
+        if (!handledByRealAudio) {
+          // Dynamic speech ripple synthesis simulating real-time voice frequencies
+          const t = time * 0.005;
+          const speechEnvelope = Math.max(
+            0.15,
+            (Math.sin(t * 3.5) * 0.5 + 0.5) * (Math.sin(t * 1.8) * 0.3 + 0.7),
+          );
+          smoothLevelRef.current += (speechEnvelope * 0.75 - smoothLevelRef.current) * 0.25;
+
+          const freqs: number[] = [];
+          for (let i = 0; i < 32; i++) {
+            const harmonic =
+              Math.sin(t * 6 + i * 0.4) * 0.3 + Math.cos(t * 4 + i * 0.2) * 0.3 + 0.4;
+            freqs.push(Math.min(1.0, Math.max(0.05, harmonic * smoothLevelRef.current)));
+          }
+
+          setData({
+            audioLevel: smoothLevelRef.current,
+            frequencyData: freqs,
+          });
+        }
       } else {
         // Idle decay
         if (smoothLevelRef.current > 0.005) {
