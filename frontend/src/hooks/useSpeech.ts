@@ -7,6 +7,7 @@ export function useSpeech() {
   const [state, setState] = useState<SpeechState>('idle');
   const [error, setError] = useState<string | null>(null);
   const [available, setAvailable] = useState(false);
+  const [stream, setStream] = useState<MediaStream | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
@@ -27,10 +28,11 @@ export function useSpeech() {
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      streamRef.current = stream;
+      const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = audioStream;
+      setStream(audioStream);
 
-      const recorder = new MediaRecorder(stream);
+      const recorder = new MediaRecorder(audioStream);
       chunksRef.current = [];
 
       recorder.ondataavailable = (e) => {
@@ -43,6 +45,7 @@ export function useSpeech() {
     } catch (err) {
       setError('Microphone access denied');
       setState('idle');
+      setStream(null);
     }
   }, []);
 
@@ -60,6 +63,7 @@ export function useSpeech() {
         // Stop all audio tracks
         streamRef.current?.getTracks().forEach((track) => track.stop());
         streamRef.current = null;
+        setStream(null);
 
         const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
         chunksRef.current = [];
@@ -84,6 +88,7 @@ export function useSpeech() {
     state,
     error,
     available,
+    stream,
     startRecording,
     stopRecording,
     isRecording: state === 'recording',

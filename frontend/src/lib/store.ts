@@ -232,6 +232,9 @@ interface AppState {
   setSidebarOpen: (open: boolean) => void;
   toggleSystemPanel: () => void;
   setSystemPanelOpen: (open: boolean) => void;
+  viewMode: 'hud' | 'classic';
+  setViewMode: (mode: 'hud' | 'classic') => void;
+  toggleViewMode: () => void;
 
   // Data sources (cached between visits to avoid empty-state flicker)
   cachedConnectors: CachedConnector[] | null;
@@ -293,6 +296,7 @@ export const useAppStore = create<AppState>((set, get) => {
     commandPaletteOpen: false,
     sidebarOpen: true,
     systemPanelOpen: true,
+    viewMode: (localStorage.getItem('liquidity-view-mode') as 'hud' | 'classic') || 'hud',
 
     optInEnabled: false,
     optInDisplayName: '',
@@ -557,6 +561,19 @@ export const useAppStore = create<AppState>((set, get) => {
     setSidebarOpen: (open: boolean) => set({ sidebarOpen: open }),
     toggleSystemPanel: () => set((s) => ({ systemPanelOpen: !s.systemPanelOpen })),
     setSystemPanelOpen: (open: boolean) => set({ systemPanelOpen: open }),
+    setViewMode: (mode: 'hud' | 'classic') => {
+      try {
+        localStorage.setItem('liquidity-view-mode', mode);
+      } catch {}
+      set({ viewMode: mode });
+    },
+    toggleViewMode: () => {
+      const next = get().viewMode === 'hud' ? 'classic' : 'hud';
+      try {
+        localStorage.setItem('liquidity-view-mode', next);
+      } catch {}
+      set({ viewMode: next });
+    },
 
     // ── Agents ─────────────────────────────────────────────────────
 
