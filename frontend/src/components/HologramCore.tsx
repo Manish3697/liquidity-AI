@@ -11,47 +11,115 @@ export interface HologramCoreProps {
   onClick?: () => void;
 }
 
-// Procedural soft glowing circular particle texture
-function createParticleTexture(): THREE.Texture {
+const ORB_VERTEX_SHADER = /* glsl */ `
+  uniform float uTime;
+  uniform float uWaveAmp;
+  uniform float uWaveFreq;
+
+  varying vec3 vNormal;
+  varying vec3 vViewDir;
+  varying float vDisplacement;
+
+  void main() {
+    // Smooth low-frequency organic wave displacement (Spotify/Siri calm fluid motion)
+    float w1 = sin(position.x * uWaveFreq + uTime * 1.15) * cos(position.y * uWaveFreq - uTime * 0.85);
+    float w2 = sin(position.z * (uWaveFreq * 0.82) + uTime * 0.95) * cos(position.x * (uWaveFreq * 0.68) + uTime * 0.65);
+    float w3 = cos(position.y * (uWaveFreq * 0.55) - uTime * 0.72);
+    float displacement = (w1 * 0.52 + w2 * 0.34 + w3 * 0.14) * uWaveAmp;
+
+    vec3 displacedPosition = position + normal * displacement;
+
+    vec4 mvPosition = modelViewMatrix * vec4(displacedPosition, 1.0);
+    vNormal = normalize(normalMatrix * normal);
+    vViewDir = normalize(-mvPosition.xyz);
+    vDisplacement = displacement;
+
+    gl_Position = projectionMatrix * mvPosition;
+  }
+`;
+
+const ORB_FRAGMENT_SHADER = /* glsl */ `
+  uniform float uGlowIntensity;
+  uniform float uBrightness;
+
+  varying vec3 vNormal;
+  varying vec3 vViewDir;
+  varying float vDisplacement;
+
+  void main() {
+    vec3 N = normalize(vNormal);
+    vec3 V = normalize(vViewDir);
+
+    // Soft Fresnel rim luminescence
+    float ndotv = max(dot(N, V), 0.0);
+    float fresnel = pow(1.0 - ndotv, 2.35);
+
+    // Gentle directional studio sheen across the obsidian orb
+    float studioLight = smoothstep(-0.35, 0.88, dot(N, normalize(vec3(0.35, 0.55, 0.75))));
+
+    vec3 obsidianCore = vec3(0.055, 0.055, 0.068);
+    vec3 softPearl = vec3(0.28, 0.28, 0.32);
+    vec3 crispWhite = vec3(1.0, 1.0, 1.0);
+
+    float waveHighlight = clamp(vDisplacement * 4.5 + 0.35, 0.0, 1.0);
+    vec3 surface = mix(obsidianCore, softPearl, studioLight * 0.45 + waveHighlight * 0.3);
+
+    vec3 color = mix(surface, crispWhite, clamp(fresnel * uGlowIntensity, 0.0, 1.0)) * uBrightness;
+    float alpha = clamp(0.84 + fresnel * 0.16, 0.0, 1.0);
+
+    gl_FragColor = vec4(color, alpha);
+  }
+`;
+
+const HALO_VERTEX_SHADER = /* glsl */ `
+  varying vec3 vNormal;
+  varying vec3 vViewDir;
+
+  void main() {
+    vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+    vNormal = normalize(normalMatrix * normal);
+    vViewDir = normalize(-mvPosition.xyz);
+    gl_Position = projectionMatrix * mvPosition;
+  }
+`;
+
+const HALO_FRAGMENT_SHADER = /* glsl */ `
+  uniform float uHaloOpacity;
+
+  varying vec3 vNormal;
+  varying vec3 vViewDir;
+
+  void main() {
+    vec3 N = normalize(vNormal);
+    vec3 V = normalize(vViewDir);
+    // BackSide sphere: edge falloff creates a soft radial monochrome aura
+    float intensity = pow(0.62 - dot(N, V), 3.2);
+    float alpha = clamp(intensity, 0.0, 1.0) * uHaloOpacity;
+    gl_FragColor = vec4(vec3(1.0), alpha);
+  }
+`;
+
+function createSoftDustTexture(): THREE.Texture {
   const canvas = document.createElement('canvas');
   canvas.width = 64;
   canvas.height = 64;
   const ctx = canvas.getContext('2d');
   if (ctx) {
     const gradient = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
-    gradient.addColorStop(0, 'rgba(255, 255, 255, 1)');
-    gradient.addColorStop(0.2, 'rgba(255, 255, 255, 0.85)');
-    gradient.addColorStop(0.5, 'rgba(255, 255, 255, 0.25)');
+    gradient.addColorStop(0, 'rgba(255, 255, 255, 0.9)');
+    gradient.addColorStop(0.35, 'rgba(255, 255, 255, 0.35)');
     gradient.addColorStop(1, 'rgba(255, 255, 255, 0)');
     ctx.fillStyle = gradient;
     ctx.fillRect(0, 0, 64, 64);
   }
-  const texture = new THREE.CanvasTexture(canvas);
-  return texture;
+  return new THREE.CanvasTexture(canvas);
 }
 
-// Build a circular ring with glowing points/lines
-function createRingGeometry(radius: number, segments = 80): THREE.BufferGeometry {
+function createSmoothRingGeometry(radius: number, segments = 128): THREE.BufferGeometry {
   const points: THREE.Vector3[] = [];
   for (let i = 0; i <= segments; i++) {
     const theta = (i / segments) * Math.PI * 2;
     points.push(new THREE.Vector3(Math.cos(theta) * radius, Math.sin(theta) * radius, 0));
-  }
-  return new THREE.BufferGeometry().setFromPoints(points);
-}
-
-// Build segmented / dotted tech ring
-function createSegmentedRingGeometry(radius: number, segments = 60, gapFraction = 0.3): THREE.BufferGeometry {
-  const points: THREE.Vector3[] = [];
-  const step = (Math.PI * 2) / segments;
-  for (let i = 0; i < segments; i++) {
-    const thetaStart = i * step;
-    const thetaEnd = thetaStart + step * (1 - gapFraction);
-    const subSegments = 4;
-    for (let j = 0; j <= subSegments; j++) {
-      const theta = thetaStart + (thetaEnd - thetaStart) * (j / subSegments);
-      points.push(new THREE.Vector3(Math.cos(theta) * radius, Math.sin(theta) * radius, 0));
-    }
   }
   return new THREE.BufferGeometry().setFromPoints(points);
 }
@@ -79,12 +147,10 @@ export function HologramCore({
     const width = container.clientWidth || 400;
     const height = container.clientHeight || 400;
 
-    // Scene & Camera
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100);
-    camera.position.z = 4.8;
+    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 100);
+    camera.position.z = 4.6;
 
-    // Renderer
     const renderer = new THREE.WebGLRenderer({
       alpha: true,
       antialias: true,
@@ -95,194 +161,92 @@ export function HologramCore({
     renderer.setClearColor(0x000000, 0);
     container.appendChild(renderer.domElement);
 
-    // Main Hologram Root Group
-    const hologramGroup = new THREE.Group();
-    scene.add(hologramGroup);
+    const orbGroup = new THREE.Group();
+    scene.add(orbGroup);
 
-    // Color definitions
-    const STATE_COLORS = {
-      idle: new THREE.Color(0x00f0ff), // Calm Arc Reactor Cyan
-      listening: new THREE.Color(0x00e5ff), // Vibrant Electric Cyan
-      thinking: new THREE.Color(0xf59e0b), // Warm Amber / Solar Gold
-      speaking: new THREE.Color(0x38bdf8), // Radiant Cyan / Neon Indigo
+    // 1. High-subdivision smooth organic luminous orb
+    const orbUniforms = {
+      uTime: { value: 0 },
+      uWaveAmp: { value: 0.018 },
+      uWaveFreq: { value: 2.0 },
+      uGlowIntensity: { value: 1.0 },
+      uBrightness: { value: 1.0 },
     };
 
-    const currentColor = STATE_COLORS[state].clone();
-
-    // 1. Inner Wireframe Core Sphere
-    const coreGeometry = new THREE.IcosahedronGeometry(0.85, 3);
-    const coreMaterial = new THREE.MeshBasicMaterial({
-      color: currentColor,
-      wireframe: true,
+    const orbGeometry = new THREE.SphereGeometry(1.06, 96, 96);
+    const orbMaterial = new THREE.ShaderMaterial({
+      uniforms: orbUniforms,
+      vertexShader: ORB_VERTEX_SHADER,
+      fragmentShader: ORB_FRAGMENT_SHADER,
       transparent: true,
-      opacity: 0.65,
-      blending: THREE.AdditiveBlending,
     });
-    const coreMesh = new THREE.Mesh(coreGeometry, coreMaterial);
-    hologramGroup.add(coreMesh);
+    const orbMesh = new THREE.Mesh(orbGeometry, orbMaterial);
+    orbGroup.add(orbMesh);
 
-    // Inner Glowing Solid Core
-    const innerCoreGeometry = new THREE.IcosahedronGeometry(0.55, 2);
-    const innerCoreMaterial = new THREE.MeshBasicMaterial({
-      color: currentColor,
+    // 2. Soft outer Fresnel atmospheric aura halo
+    const haloUniforms = {
+      uHaloOpacity: { value: 0.22 },
+    };
+    const haloGeometry = new THREE.SphereGeometry(1.42, 64, 64);
+    const haloMaterial = new THREE.ShaderMaterial({
+      uniforms: haloUniforms,
+      vertexShader: HALO_VERTEX_SHADER,
+      fragmentShader: HALO_FRAGMENT_SHADER,
+      side: THREE.BackSide,
       transparent: true,
-      opacity: 0.22,
       blending: THREE.AdditiveBlending,
+      depthWrite: false,
     });
-    const innerCoreMesh = new THREE.Mesh(innerCoreGeometry, innerCoreMaterial);
-    hologramGroup.add(innerCoreMesh);
+    const haloMesh = new THREE.Mesh(haloGeometry, haloMaterial);
+    orbGroup.add(haloMesh);
 
-    // Center Core Light
-    const coreLight = new THREE.PointLight(currentColor, 3, 8);
-    hologramGroup.add(coreLight);
+    // 3. Minimal calm equatorial halo ring
+    const ringGeo = createSmoothRingGeometry(1.56, 128);
+    const ringMat = new THREE.LineBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.12,
+    });
+    const ringMesh = new THREE.Line(ringGeo, ringMat);
+    ringMesh.rotation.x = Math.PI / 2.25;
+    orbGroup.add(ringMesh);
 
-    // 2. Particle Swarms (Outer Shell & Inner Nebula)
-    const particleTexture = createParticleTexture();
+    // 4. Subtle slow-drifting monochrome ambient motes
+    const dustTexture = createSoftDustTexture();
+    const dustCount = 160;
+    const dustPositions = new Float32Array(dustCount * 3);
+    const dustBasePositions = new Float32Array(dustCount * 3);
 
-    // Outer Particle Cloud
-    const outerParticleCount = 1800;
-    const outerPositions = new Float32Array(outerParticleCount * 3);
-    const outerBasePositions = new Float32Array(outerParticleCount * 3);
-    const outerVelocities = new Float32Array(outerParticleCount * 3);
-
-    for (let i = 0; i < outerParticleCount; i++) {
-      const radius = 1.35 + Math.random() * 0.85;
+    for (let i = 0; i < dustCount; i++) {
+      const radius = 1.45 + Math.random() * 0.9;
       const theta = Math.random() * Math.PI * 2;
       const phi = Math.acos(2 * Math.random() - 1);
-
       const x = radius * Math.sin(phi) * Math.cos(theta);
       const y = radius * Math.sin(phi) * Math.sin(theta);
       const z = radius * Math.cos(phi);
-
-      outerPositions[i * 3] = x;
-      outerPositions[i * 3 + 1] = y;
-      outerPositions[i * 3 + 2] = z;
-
-      outerBasePositions[i * 3] = x;
-      outerBasePositions[i * 3 + 1] = y;
-      outerBasePositions[i * 3 + 2] = z;
-
-      outerVelocities[i * 3] = (Math.random() - 0.5) * 0.002;
-      outerVelocities[i * 3 + 1] = (Math.random() - 0.5) * 0.002;
-      outerVelocities[i * 3 + 2] = (Math.random() - 0.5) * 0.002;
+      dustPositions[i * 3] = x;
+      dustPositions[i * 3 + 1] = y;
+      dustPositions[i * 3 + 2] = z;
+      dustBasePositions[i * 3] = x;
+      dustBasePositions[i * 3 + 1] = y;
+      dustBasePositions[i * 3 + 2] = z;
     }
 
-    const outerParticleGeometry = new THREE.BufferGeometry();
-    outerParticleGeometry.setAttribute('position', new THREE.BufferAttribute(outerPositions, 3));
-
-    const outerParticleMaterial = new THREE.PointsMaterial({
-      size: 0.045,
-      map: particleTexture,
-      color: currentColor,
+    const dustGeo = new THREE.BufferGeometry();
+    dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPositions, 3));
+    const dustMat = new THREE.PointsMaterial({
+      size: 0.032,
+      map: dustTexture,
+      color: 0xffffff,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.22,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    const outerParticles = new THREE.Points(outerParticleGeometry, outerParticleMaterial);
-    hologramGroup.add(outerParticles);
+    const dustPoints = new THREE.Points(dustGeo, dustMat);
+    orbGroup.add(dustPoints);
 
-    // Inner Particle Cloud
-    const innerParticleCount = 800;
-    const innerPositions = new Float32Array(innerParticleCount * 3);
-    for (let i = 0; i < innerParticleCount; i++) {
-      const radius = 0.2 + Math.random() * 0.65;
-      const theta = Math.random() * Math.PI * 2;
-      const phi = Math.acos(2 * Math.random() - 1);
-
-      innerPositions[i * 3] = radius * Math.sin(phi) * Math.cos(theta);
-      innerPositions[i * 3 + 1] = radius * Math.sin(phi) * Math.sin(theta);
-      innerPositions[i * 3 + 2] = radius * Math.cos(phi);
-    }
-
-    const innerParticleGeometry = new THREE.BufferGeometry();
-    innerParticleGeometry.setAttribute('position', new THREE.BufferAttribute(innerPositions, 3));
-
-    const innerParticleMaterial = new THREE.PointsMaterial({
-      size: 0.035,
-      map: particleTexture,
-      color: currentColor,
-      transparent: true,
-      opacity: 0.75,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const innerParticles = new THREE.Points(innerParticleGeometry, innerParticleMaterial);
-    hologramGroup.add(innerParticles);
-
-    // 3. Rotating Orbital Rings
-    const ringGroup = new THREE.Group();
-    hologramGroup.add(ringGroup);
-
-    // Ring 1: Equatorial Ring
-    const ring1Geo = createRingGeometry(1.48);
-    const ring1Mat = new THREE.LineBasicMaterial({
-      color: currentColor,
-      transparent: true,
-      opacity: 0.75,
-      blending: THREE.AdditiveBlending,
-    });
-    const ring1 = new THREE.Line(ring1Geo, ring1Mat);
-    ring1.rotation.x = Math.PI / 2;
-    ringGroup.add(ring1);
-
-    // Ring 2: Inclined Alpha Ring (45° tilt)
-    const ring2Geo = createRingGeometry(1.72);
-    const ring2Mat = new THREE.LineBasicMaterial({
-      color: currentColor,
-      transparent: true,
-      opacity: 0.65,
-      blending: THREE.AdditiveBlending,
-    });
-    const ring2 = new THREE.Line(ring2Geo, ring2Mat);
-    ring2.rotation.x = Math.PI / 3.5;
-    ring2.rotation.y = Math.PI / 6;
-    ringGroup.add(ring2);
-
-    // Ring 3: Inclined Beta Ring (-55° tilt)
-    const ring3Geo = createRingGeometry(1.95);
-    const ring3Mat = new THREE.LineBasicMaterial({
-      color: currentColor,
-      transparent: true,
-      opacity: 0.7,
-      blending: THREE.AdditiveBlending,
-    });
-    const ring3 = new THREE.Line(ring3Geo, ring3Mat);
-    ring3.rotation.x = -Math.PI / 3;
-    ring3.rotation.z = Math.PI / 4;
-    ringGroup.add(ring3);
-
-    // Ring 4: Outer Tech Segmented Ring
-    const ring4Geo = createSegmentedRingGeometry(2.2, 48, 0.35);
-    const ring4Mat = new THREE.LineBasicMaterial({
-      color: currentColor,
-      transparent: true,
-      opacity: 0.55,
-      blending: THREE.AdditiveBlending,
-    });
-    const ring4 = new THREE.LineSegments(ring4Geo, ring4Mat);
-    ring4.rotation.x = Math.PI / 4;
-    ring4.rotation.y = -Math.PI / 5;
-    ringGroup.add(ring4);
-
-    // 4. Soundwave Ripple Rings (Active during speaking/listening)
-    const rippleCount = 3;
-    const rippleMeshes: THREE.Line[] = [];
-    for (let r = 0; r < rippleCount; r++) {
-      const rippleGeo = createRingGeometry(1.2 + r * 0.35, 64);
-      const rippleMat = new THREE.LineBasicMaterial({
-        color: currentColor,
-        transparent: true,
-        opacity: 0,
-        blending: THREE.AdditiveBlending,
-      });
-      const rippleMesh = new THREE.Line(rippleGeo, rippleMat);
-      rippleMesh.rotation.x = Math.PI / 2;
-      hologramGroup.add(rippleMesh);
-      rippleMeshes.push(rippleMesh);
-    }
-
-    // Interactive Mouse / Parallax
+    // Gentle pointer parallax
     let targetTiltX = 0;
     let targetTiltY = 0;
     let currentTiltX = 0;
@@ -292,8 +256,8 @@ export function HologramCore({
       const rect = container.getBoundingClientRect();
       const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       const ny = -(((e.clientY - rect.top) / rect.height) * 2 - 1);
-      targetTiltX = ny * 0.35;
-      targetTiltY = nx * 0.45;
+      targetTiltX = ny * 0.16;
+      targetTiltY = nx * 0.22;
     };
 
     const handlePointerLeave = () => {
@@ -304,7 +268,6 @@ export function HologramCore({
     container.addEventListener('pointermove', handlePointerMove);
     container.addEventListener('pointerleave', handlePointerLeave);
 
-    // Resize Observer
     const resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const nw = entry.contentRect.width;
@@ -318,185 +281,138 @@ export function HologramCore({
     });
     resizeObserver.observe(container);
 
-    // Animation Loop
+    // Ultra-smooth damped animation state
     let animationFrameId: number;
     let time = 0;
-    let ripplePhase = 0;
+    let smoothAudio = 0;
+    let smoothLowFreq = 0;
+    let smoothScale = 1;
+    let smoothWaveAmp = 0.018;
+    let smoothWaveFreq = 2.0;
+    let smoothGlow = 1.0;
+    let smoothBrightness = 1.0;
+    let smoothHalo = 0.22;
+    let smoothRingOpacity = 0.12;
 
     const animate = () => {
       animationFrameId = requestAnimationFrame(animate);
 
       const currentState = stateRef.current;
-      const currentAudio = audioLevelRef.current || 0;
+      const rawAudio = audioLevelRef.current || 0;
       const freqs = frequencyDataRef.current;
+
+      // Compute calm low-frequency bass energy (bins 0-7) for Spotify-like wave modulation
+      let lowBand = 0;
+      const bandCount = Math.min(8, freqs.length);
+      if (bandCount > 0) {
+        for (let i = 0; i < bandCount; i++) {
+          lowBand += freqs[i];
+        }
+        lowBand /= bandCount;
+      }
+
+      // Heavy lerp damping so transitions and audio motion never jitter
+      smoothAudio += (rawAudio - smoothAudio) * 0.06;
+      smoothLowFreq += (lowBand - smoothLowFreq) * 0.06;
 
       time += 0.016;
 
-      // Smooth color transition to target state color
-      const targetColor = STATE_COLORS[currentState];
-      currentColor.lerp(targetColor, 0.08);
+      // Calm pointer tilt + slow steady rotation
+      currentTiltX += (targetTiltX - currentTiltX) * 0.04;
+      currentTiltY += (targetTiltY - currentTiltY) * 0.04;
+      orbGroup.rotation.x = currentTiltX;
+      orbGroup.rotation.y = currentTiltY + time * 0.075;
+      orbGroup.position.y = Math.sin(time * 0.9) * 0.035;
 
-      coreMaterial.color.copy(currentColor);
-      innerCoreMaterial.color.copy(currentColor);
-      coreLight.color.copy(currentColor);
-      outerParticleMaterial.color.copy(currentColor);
-      innerParticleMaterial.color.copy(currentColor);
-      ring1Mat.color.copy(currentColor);
-      ring2Mat.color.copy(currentColor);
-      ring3Mat.color.copy(currentColor);
-      ring4Mat.color.copy(currentColor);
+      // State targets (all serene monochrome white/obsidian)
+      let targetScale = 1.0 + Math.sin(time * 1.1) * 0.025;
+      let targetWaveAmp = 0.016;
+      let targetWaveFreq = 1.95;
+      let targetGlow = 0.95;
+      let targetBrightness = 0.96;
+      let targetHalo = 0.20;
+      let targetRingOpacity = 0.11;
+      let rotStep = 0.002;
 
-      // Smooth mouse tilt parallax
-      currentTiltX += (targetTiltX - currentTiltX) * 0.06;
-      currentTiltY += (targetTiltY - currentTiltY) * 0.06;
-      hologramGroup.rotation.x = currentTiltX;
-      hologramGroup.rotation.y = currentTiltY + time * 0.15;
-
-      // Floating vertical bobbing motion
-      hologramGroup.position.y = Math.sin(time * 1.5) * 0.06;
-
-      // ── STATE ANIMATION DYNAMICS ────────────────────────────────────
-
-      if (currentState === 'thinking') {
-        // Fast energetic spinning with golden pulses
-        const spinSpeed = 3.8;
-        coreMesh.rotation.y += 0.035 * spinSpeed;
-        coreMesh.rotation.x += 0.015 * spinSpeed;
-        ring1.rotation.z += 0.04 * spinSpeed;
-        ring2.rotation.x -= 0.035 * spinSpeed;
-        ring3.rotation.y += 0.045 * spinSpeed;
-        ring4.rotation.z -= 0.02 * spinSpeed;
-        innerParticles.rotation.y += 0.025 * spinSpeed;
-
-        // Warm pulsing expansion
-        const pulse = Math.sin(time * 7.5) * 0.12 + 1.05;
-        coreMesh.scale.set(pulse, pulse, pulse);
-        innerCoreMesh.scale.set(pulse * 1.15, pulse * 1.15, pulse * 1.15);
-        coreLight.intensity = 3.5 + Math.sin(time * 10) * 1.2;
-
-        // Flare particle glow
-        outerParticleMaterial.size = 0.055 + Math.sin(time * 6) * 0.015;
-        outerParticleMaterial.opacity = 0.95;
-
-      } else if (currentState === 'listening') {
-        // Expands and vibrates in real-time with microphone volume (Web Audio API)
-        coreMesh.rotation.y += 0.012;
-        ring1.rotation.z += 0.014;
-        ring2.rotation.x -= 0.01;
-        ring3.rotation.y += 0.015;
-        ring4.rotation.z -= 0.008;
-
-        // Audio reactivity: scale core proportionally to decibels/volume
-        const audioScale = 1.0 + currentAudio * 0.75 + Math.sin(time * 3) * 0.04;
-        coreMesh.scale.lerp(new THREE.Vector3(audioScale, audioScale, audioScale), 0.25);
-        innerCoreMesh.scale.lerp(new THREE.Vector3(audioScale * 0.9, audioScale * 0.9, audioScale * 0.9), 0.25);
-
-        // Core light flares with voice amplitude
-        coreLight.intensity = 2.5 + currentAudio * 4.5;
-        outerParticleMaterial.opacity = 0.8 + currentAudio * 0.2;
-        outerParticleMaterial.size = 0.045 + currentAudio * 0.035;
-
-        // Displace particles on audio level
-        const posAttr = outerParticleGeometry.attributes.position;
-        const posArray = posAttr.array as Float32Array;
-        for (let i = 0; i < outerParticleCount; i++) {
-          const idx = i * 3;
-          const bx = outerBasePositions[idx];
-          const by = outerBasePositions[idx + 1];
-          const bz = outerBasePositions[idx + 2];
-          const disp = 1.0 + currentAudio * 0.5 + Math.sin(time * 4 + i) * 0.03;
-          posArray[idx] = bx * disp;
-          posArray[idx + 1] = by * disp;
-          posArray[idx + 2] = bz * disp;
-        }
-        posAttr.needsUpdate = true;
-
+      if (currentState === 'listening') {
+        targetScale = 1.03 + smoothAudio * 0.16 + Math.sin(time * 1.4) * 0.02;
+        targetWaveAmp = 0.026 + smoothAudio * 0.075;
+        targetWaveFreq = 2.25;
+        targetGlow = 1.15 + smoothAudio * 0.45;
+        targetBrightness = 1.04 + smoothAudio * 0.12;
+        targetHalo = 0.28 + smoothAudio * 0.22;
+        targetRingOpacity = 0.18 + smoothAudio * 0.2;
+        rotStep = 0.003;
+      } else if (currentState === 'thinking') {
+        targetScale = 1.0 + Math.sin(time * 1.7) * 0.032;
+        targetWaveAmp = 0.032;
+        targetWaveFreq = 2.45;
+        targetGlow = 1.08 + Math.sin(time * 2.0) * 0.15;
+        targetBrightness = 0.98 + Math.sin(time * 2.0) * 0.06;
+        targetHalo = 0.24 + Math.sin(time * 2.0) * 0.06;
+        targetRingOpacity = 0.16 + Math.sin(time * 2.0) * 0.05;
+        rotStep = 0.0042;
       } else if (currentState === 'speaking') {
-        // Ripples dynamically in sync with outgoing audio frequencies
-        coreMesh.rotation.y += 0.018;
-        ring1.rotation.z += 0.02;
-        ring2.rotation.x -= 0.015;
-        ring3.rotation.y += 0.022;
-        ring4.rotation.z -= 0.01;
-
-        // Frequency modulated rhythmic waves
-        const freqAvg = freqs.length > 0
-          ? freqs.reduce((a, b) => a + b, 0) / freqs.length
-          : Math.sin(time * 6) * 0.3 + 0.5;
-
-        const speakScale = 1.0 + freqAvg * 0.35 + Math.sin(time * 8) * 0.05;
-        coreMesh.scale.lerp(new THREE.Vector3(speakScale, speakScale, speakScale), 0.2);
-
-        // Dynamic concentric ripple wave propagation
-        ripplePhase += 0.05;
-        rippleMeshes.forEach((mesh, index) => {
-          const rMat = mesh.material as THREE.LineBasicMaterial;
-          rMat.color.copy(currentColor);
-          const phaseOffset = (ripplePhase + index * 0.35) % 1.0;
-          const rScale = 1.0 + phaseOffset * 1.4;
-          mesh.scale.set(rScale, rScale, rScale);
-          rMat.opacity = Math.max(0, (1.0 - phaseOffset) * (0.4 + freqAvg * 0.6));
-        });
-
-        // Frequency ripples on outer particle shell
-        const posAttr = outerParticleGeometry.attributes.position;
-        const posArray = posAttr.array as Float32Array;
-        for (let i = 0; i < outerParticleCount; i++) {
-          const idx = i * 3;
-          const bx = outerBasePositions[idx];
-          const by = outerBasePositions[idx + 1];
-          const bz = outerBasePositions[idx + 2];
-          const freqSample = freqs[i % Math.max(1, freqs.length)] || 0.3;
-          const wave = Math.sin(time * 12 + (bx + by + bz) * 2.5) * 0.08 * (0.4 + freqSample);
-          posArray[idx] = bx * (1.0 + wave);
-          posArray[idx + 1] = by * (1.0 + wave);
-          posArray[idx + 2] = bz * (1.0 + wave);
-        }
-        posAttr.needsUpdate = true;
-
-      } else {
-        // IDLE: Calm cyan breathing glow
-        coreMesh.rotation.y += 0.006;
-        coreMesh.rotation.x += 0.003;
-        ring1.rotation.z += 0.007;
-        ring2.rotation.x -= 0.005;
-        ring3.rotation.y += 0.008;
-        ring4.rotation.z -= 0.004;
-        innerParticles.rotation.y += 0.004;
-
-        // Calm breathing pulse (sinusoidal)
-        const breathe = 1.0 + Math.sin(time * 2.0) * 0.035;
-        coreMesh.scale.set(breathe, breathe, breathe);
-        innerCoreMesh.scale.set(breathe * 0.95, breathe * 0.95, breathe * 0.95);
-        coreLight.intensity = 2.2 + Math.sin(time * 2.0) * 0.5;
-
-        outerParticleMaterial.size = 0.045;
-        outerParticleMaterial.opacity = 0.8;
-
-        // Fade out ripple rings in idle
-        rippleMeshes.forEach((mesh) => {
-          const rMat = mesh.material as THREE.LineBasicMaterial;
-          rMat.opacity = Math.max(0, rMat.opacity - 0.05);
-        });
-
-        // Gently relax particles toward base positions
-        const posAttr = outerParticleGeometry.attributes.position;
-        const posArray = posAttr.array as Float32Array;
-        for (let i = 0; i < outerParticleCount; i++) {
-          const idx = i * 3;
-          posArray[idx] += (outerBasePositions[idx] - posArray[idx]) * 0.08;
-          posArray[idx + 1] += (outerBasePositions[idx + 1] - posArray[idx + 1]) * 0.08;
-          posArray[idx + 2] += (outerBasePositions[idx + 2] - posArray[idx + 2]) * 0.08;
-        }
-        posAttr.needsUpdate = true;
+        const energy = Math.max(smoothAudio, smoothLowFreq * 0.9);
+        targetScale = 1.02 + energy * 0.15 + Math.sin(time * 1.6) * 0.018;
+        targetWaveAmp = 0.036 + energy * 0.095;
+        targetWaveFreq = 2.15 + smoothLowFreq * 0.55;
+        targetGlow = 1.15 + energy * 0.42;
+        targetBrightness = 1.02 + energy * 0.12;
+        targetHalo = 0.26 + energy * 0.24;
+        targetRingOpacity = 0.16 + energy * 0.2;
+        rotStep = 0.0032;
       }
+
+      // Smooth lerp every visual parameter
+      smoothScale += (targetScale - smoothScale) * 0.05;
+      smoothWaveAmp += (targetWaveAmp - smoothWaveAmp) * 0.055;
+      smoothWaveFreq += (targetWaveFreq - smoothWaveFreq) * 0.04;
+      smoothGlow += (targetGlow - smoothGlow) * 0.05;
+      smoothBrightness += (targetBrightness - smoothBrightness) * 0.05;
+      smoothHalo += (targetHalo - smoothHalo) * 0.05;
+      smoothRingOpacity += (targetRingOpacity - smoothRingOpacity) * 0.05;
+
+      orbMesh.rotation.y += rotStep;
+      orbMesh.scale.set(smoothScale, smoothScale, smoothScale);
+
+      const haloScale = smoothScale * 1.02;
+      haloMesh.scale.set(haloScale, haloScale, haloScale);
+
+      ringMesh.rotation.z += rotStep * 0.8;
+      ringMesh.scale.set(
+        1.0 + (smoothScale - 1.0) * 0.7,
+        1.0 + (smoothScale - 1.0) * 0.7,
+        1.0,
+      );
+      ringMat.opacity = smoothRingOpacity;
+
+      orbUniforms.uTime.value = time;
+      orbUniforms.uWaveAmp.value = smoothWaveAmp;
+      orbUniforms.uWaveFreq.value = smoothWaveFreq;
+      orbUniforms.uGlowIntensity.value = smoothGlow;
+      orbUniforms.uBrightness.value = smoothBrightness;
+      haloUniforms.uHaloOpacity.value = smoothHalo;
+
+      // Gentle ambient dust drift
+      dustPoints.rotation.y -= 0.0012;
+      const posAttr = dustGeo.attributes.position;
+      const posArray = posAttr.array as Float32Array;
+      const dustScale = 1.0 + (smoothScale - 1.0) * 0.55;
+      for (let i = 0; i < dustCount; i++) {
+        const idx = i * 3;
+        const drift = Math.sin(time * 0.7 + i * 0.35) * 0.025;
+        posArray[idx] = dustBasePositions[idx] * (dustScale + drift);
+        posArray[idx + 1] = dustBasePositions[idx + 1] * (dustScale + drift);
+        posArray[idx + 2] = dustBasePositions[idx + 2] * (dustScale + drift);
+      }
+      posAttr.needsUpdate = true;
 
       renderer.render(scene, camera);
     };
 
     animate();
 
-    // Cleanup on unmount
     return () => {
       cancelAnimationFrame(animationFrameId);
       resizeObserver.disconnect();
@@ -507,27 +423,15 @@ export function HologramCore({
         container.removeChild(renderer.domElement);
       }
 
-      coreGeometry.dispose();
-      coreMaterial.dispose();
-      innerCoreGeometry.dispose();
-      innerCoreMaterial.dispose();
-      outerParticleGeometry.dispose();
-      outerParticleMaterial.dispose();
-      innerParticleGeometry.dispose();
-      innerParticleMaterial.dispose();
-      ring1Geo.dispose();
-      ring1Mat.dispose();
-      ring2Geo.dispose();
-      ring2Mat.dispose();
-      ring3Geo.dispose();
-      ring3Mat.dispose();
-      ring4Geo.dispose();
-      ring4Mat.dispose();
-      rippleMeshes.forEach((m) => {
-        m.geometry.dispose();
-        (m.material as THREE.Material).dispose();
-      });
-      particleTexture.dispose();
+      orbGeometry.dispose();
+      orbMaterial.dispose();
+      haloGeometry.dispose();
+      haloMaterial.dispose();
+      ringGeo.dispose();
+      ringMat.dispose();
+      dustGeo.dispose();
+      dustMat.dispose();
+      dustTexture.dispose();
       renderer.dispose();
     };
   }, []);

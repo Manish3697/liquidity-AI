@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { Mic, MicOff, Square, Send, Sparkles, Volume2, Loader2, Radio } from 'lucide-react';
+import { Mic, MicOff, Square, Send, Volume2, Loader2, Radio } from 'lucide-react';
 import { HologramCore, type HologramState } from '../HologramCore';
 import { useSpeech } from '../../hooks/useSpeech';
 import { useAudioVisualizer } from '../../hooks/useAudioVisualizer';
@@ -18,67 +18,98 @@ export function LiveHud() {
     }
   });
   const inputRef = useRef<HTMLInputElement>(null);
+  const resumeTimerRef = useRef<number | null>(null);
+  const isHandsFreeRef = useRef(isHandsFree);
+  isHandsFreeRef.current = isHandsFree;
 
   const messages = useAppStore((s) => s.messages);
   const streamState = useAppStore((s) => s.streamState);
   const activeId = useAppStore((s) => s.activeId);
   const selectedModel = useAppStore((s) => s.selectedModel);
   const modelLoading = useAppStore((s) => s.modelLoading);
-  const speechEnabled = useAppStore((s) => s.settings.speechEnabled);
 
   const ttsState = useTtsStore((s) => s.state);
   const isTtsSpeaking = ttsState === 'speaking';
   const isStreaming = streamState.isStreaming && streamState.conversationId === activeId;
 
+  const clearResumeTimer = useCallback(() => {
+    if (resumeTimerRef.current !== null) {
+      window.clearTimeout(resumeTimerRef.current);
+      resumeTimerRef.current = null;
+    }
+  }, []);
+
   const toggleHandsFree = useCallback(() => {
     setIsHandsFree((prev) => {
       const next = !prev;
+      if (!next) {
+        clearResumeTimer();
+      }
       try {
         localStorage.setItem('liquidity-hands-free', String(next));
       } catch {}
       return next;
     });
+  }, [clearResumeTimer]);
+
+  const handleAutoTranscript = useCallback((text: string) => {
+    const cleaned = text.trim();
+    if (cleaned) {
+      void sendChatMessage(cleaned);
+    }
   }, []);
 
   const {
-    state: speechState,
     stream: micStream,
     startRecording,
     stopRecording,
+    cancelRecording,
     isRecording,
     isTranscribing,
-  } = useSpeech();
+  } = useSpeech({ onAutoTranscript: handleAutoTranscript });
 
-  // Hands-Free conversation loop: when Liquidity AI finishes speaking, auto-resume listening
+  const isRecordingRef = useRef(isRecording);
+  isRecordingRef.current = isRecording;
+
+  // Hands-Free conversation loop: resume listening 500ms after Liquidity AI finishes speaking
   useEffect(() => {
     if (!isHandsFree) {
+      clearResumeTimer();
       useTtsStore.getState().setOnPlaybackFinished(null);
       return;
     }
 
     const handlePlaybackFinished = () => {
-      const curStream = useAppStore.getState().streamState;
-      if (!curStream.isStreaming && !isRecording) {
-        void startRecording();
-      }
+      clearResumeTimer();
+      resumeTimerRef.current = window.setTimeout(() => {
+        resumeTimerRef.current = null;
+        if (!isHandsFreeRef.current) return;
+        const curStream = useAppStore.getState().streamState;
+        const curTts = useTtsStore.getState().state;
+        if (!curStream.isStreaming && curTts === 'idle' && !isRecordingRef.current) {
+          void startRecording();
+        }
+      }, 500);
     };
 
     useTtsStore.getState().setOnPlaybackFinished(handlePlaybackFinished);
 
     return () => {
+      clearResumeTimer();
       useTtsStore.getState().setOnPlaybackFinished(null);
     };
-  }, [isHandsFree, isRecording, startRecording]);
+  }, [isHandsFree, startRecording, clearResumeTimer]);
 
-  // Determine current hologram state:
-  // - listening: recording mic input
-  // - thinking: waiting for tokens / reasoning
-  // - speaking: TTS playing or streaming text with audio
-  // - idle: waiting
+  // Determine current orb state
   let hologramState: HologramState = 'idle';
   if (isRecording) {
     hologramState = 'listening';
-  } else if (isStreaming && (!streamState.content || streamState.phase.toLowerCase().includes('thinking') || streamState.phase.toLowerCase().includes('agent'))) {
+  } else if (
+    isStreaming &&
+    (!streamState.content ||
+      streamState.phase.toLowerCase().includes('thinking') ||
+      streamState.phase.toLowerCase().includes('agent'))
+  ) {
     hologramState = 'thinking';
   } else if (isTtsSpeaking || (isStreaming && !!streamState.content)) {
     hologramState = 'speaking';
@@ -90,8 +121,9 @@ export function LiveHud() {
     isTtsSpeaking || (isStreaming && !!streamState.content),
   );
 
-  // Handle mic toggle (via click or Space key)
+  // Single-click mic starts listening immediately; clicking while active stops & sends
   const toggleMic = useCallback(async () => {
+    clearResumeTimer();
     if (isRecording) {
       try {
         const text = await stopRecording();
@@ -108,15 +140,29 @@ export function LiveHud() {
       }
       await startRecording();
     }
-  }, [isRecording, isStreaming, isTtsSpeaking, startRecording, stopRecording]);
+  }, [isRecording, isStreaming, isTtsSpeaking, startRecording, stopRecording, clearResumeTimer]);
+
+  const stopAll = useCallback(() => {
+    clearResumeTimer();
+    if (isRecording) {
+      cancelRecording();
+    }
+    if (isStreaming) {
+      stopChatStream();
+    }
+    if (isTtsSpeaking || useTtsStore.getState().state !== 'idle') {
+      useTtsStore.getState().stop();
+    }
+  }, [isRecording, isStreaming, isTtsSpeaking, cancelRecording, clearResumeTimer]);
 
   // Handle sending text input
   const handleSend = useCallback(() => {
     const text = inputText.trim();
     if (!text || isStreaming) return;
+    clearResumeTimer();
     setInputText('');
     void sendChatMessage(text);
-  }, [inputText, isStreaming]);
+  }, [inputText, isStreaming, clearResumeTimer]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {
@@ -125,24 +171,14 @@ export function LiveHud() {
     }
   };
 
-  // Keyboard shortcuts: Space (toggle mic when not typing), Esc (stop)
+  // Keyboard shortcuts: Space (toggle mic when not typing), Esc (stop/interrupt)
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      // Esc stops everything immediately
       if (e.key === 'Escape') {
-        if (isRecording) {
-          void stopRecording();
-        }
-        if (isStreaming) {
-          stopChatStream();
-        }
-        if (isTtsSpeaking) {
-          useTtsStore.getState().stop();
-        }
+        stopAll();
         return;
       }
 
-      // Space toggles mic when user is not typing in an input or textarea
       if (e.code === 'Space') {
         const target = e.target as HTMLElement | null;
         const isInput =
@@ -159,127 +195,95 @@ export function LiveHud() {
 
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [toggleMic, isRecording, isStreaming, isTtsSpeaking, stopRecording]);
+  }, [toggleMic, stopAll]);
 
-  // Find latest user and assistant messages for floating subtitles
+  // Latest user & assistant messages for floating monochrome subtitles
   const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
   const lastAssistantMsg = [...messages].reverse().find((m) => m.role === 'assistant');
 
   const subtitleUserText = isRecording
-    ? 'Listening to microphone...'
+    ? 'Listening — auto-sends after 2.5s of silence...'
     : isTranscribing
-      ? 'Transcribing voice input...'
+      ? 'Transcribing speech on CPU...'
       : lastUserMsg?.content || '';
 
   const assistantText = isStreaming
-    ? streamState.content || streamState.phase || 'Analyzing request...'
+    ? streamState.content || streamState.phase || 'Thinking...'
     : lastAssistantMsg?.content
       ? stripThinkTags(lastAssistantMsg.content)
       : '';
 
   return (
-    <div className="relative flex flex-col items-center justify-between h-full w-full overflow-hidden px-4 py-3 select-none">
-      {/* Sci-Fi HUD Radar / Grid Overlays */}
+    <div
+      className="relative flex flex-col items-center justify-between h-full w-full overflow-hidden px-4 py-4 select-none"
+      style={{ background: '#09090B' }}
+    >
+      {/* Subtle monochrome ambient halo backdrop */}
       <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-        {/* Subtle circular radar ring */}
         <div
-          className="w-[500px] h-[500px] rounded-full border transition-all duration-1000 opacity-20 pointer-events-none"
+          className="w-[460px] h-[460px] rounded-full transition-all duration-1000 pointer-events-none"
           style={{
-            borderColor:
-              hologramState === 'thinking'
-                ? 'var(--color-accent-amber)'
-                : 'var(--color-accent)',
-            boxShadow:
-              hologramState === 'thinking'
-                ? '0 0 60px rgba(245, 158, 11, 0.15)'
-                : '0 0 60px rgba(0, 240, 255, 0.15)',
+            border: '1px solid rgba(255, 255, 255, 0.05)',
+            background:
+              hologramState === 'idle'
+                ? 'radial-gradient(circle, rgba(255,255,255,0.03) 0%, transparent 70%)'
+                : 'radial-gradient(circle, rgba(255,255,255,0.065) 0%, transparent 70%)',
           }}
-        />
-        {/* Concentric subtle outer ring */}
-        <div
-          className="w-[660px] h-[660px] rounded-full border border-dashed border-[var(--color-border)] opacity-15 pointer-events-none"
         />
       </div>
 
-      {/* Top Status Bar & Live State Badge */}
+      {/* Top Status Pill & Ribbon */}
       <div className="z-10 flex flex-col items-center gap-1.5 mt-1">
         <div
-          className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-mono tracking-wider uppercase transition-all duration-300 border"
+          className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-[11px] font-mono tracking-wider uppercase transition-all duration-500"
           style={{
-            background:
-              hologramState === 'listening'
-                ? 'rgba(239, 68, 68, 0.12)'
-                : hologramState === 'thinking'
-                  ? 'rgba(245, 158, 11, 0.12)'
-                  : hologramState === 'speaking'
-                    ? 'rgba(56, 189, 248, 0.12)'
-                    : 'rgba(0, 240, 255, 0.08)',
-            borderColor:
-              hologramState === 'listening'
-                ? 'rgba(239, 68, 68, 0.5)'
-                : hologramState === 'thinking'
-                  ? 'rgba(245, 158, 11, 0.5)'
-                  : hologramState === 'speaking'
-                    ? 'rgba(56, 189, 248, 0.5)'
-                    : 'rgba(0, 240, 255, 0.3)',
-            color:
-              hologramState === 'listening'
-                ? '#f87171'
-                : hologramState === 'thinking'
-                  ? 'var(--color-accent-amber)'
-                  : hologramState === 'speaking'
-                    ? '#38bdf8'
-                    : 'var(--color-accent)',
-            boxShadow:
-              hologramState === 'listening'
-                ? '0 0 20px rgba(239, 68, 68, 0.25)'
-                : hologramState === 'thinking'
-                  ? '0 0 20px rgba(245, 158, 11, 0.25)'
-                  : hologramState === 'speaking'
-                    ? '0 0 20px rgba(56, 189, 248, 0.25)'
-                    : '0 0 15px rgba(0, 240, 255, 0.15)',
+            background: '#141417',
+            border:
+              hologramState === 'listening' || hologramState === 'speaking'
+                ? '1px solid rgba(255, 255, 255, 0.24)'
+                : '1px solid rgba(255, 255, 255, 0.08)',
+            color: hologramState === 'idle' ? '#A1A1AA' : '#FFFFFF',
           }}
         >
-          {/* Status Indicator Icon */}
           {hologramState === 'listening' ? (
             <span className="relative flex h-2 w-2">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-red-500" />
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-60" />
+              <span className="relative inline-flex rounded-full h-2 w-2 bg-white" />
             </span>
           ) : hologramState === 'thinking' ? (
-            <Loader2 size={12} className="animate-spin text-amber-400" />
+            <Loader2 size={12} className="animate-spin text-white" />
           ) : hologramState === 'speaking' ? (
-            <Volume2 size={12} className="animate-pulse text-sky-400" />
+            <Volume2 size={12} className="text-white" />
           ) : (
-            <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
+            <span className="w-2 h-2 rounded-full bg-white/40" />
           )}
 
-          <span className="font-semibold">
+          <span className="font-medium">
             {hologramState === 'listening'
-              ? 'LISTENING // AUDIO INPUT'
+              ? 'Listening'
               : hologramState === 'thinking'
-                ? 'THINKING // REASONING'
+                ? 'Thinking'
                 : hologramState === 'speaking'
-                  ? 'SPEAKING // TRANSMITTING'
-                  : 'LIQUIDITY AI // STANDBY'}
+                  ? 'Speaking'
+                  : 'Liquidity AI'}
           </span>
         </div>
 
-        {/* Active Model / Frequency Ribbon */}
-        <div className="flex items-center gap-3 text-[11px] font-mono opacity-60 text-[var(--color-text-secondary)]">
-          <span>MODEL: {selectedModel || 'OFFLINE'}</span>
-          <span>&middot;</span>
-          <span>AUDIO RX: {(audioLevel * 100).toFixed(0)}%</span>
+        {/* Active Model / Auto-Conversation Ribbon */}
+        <div className="flex items-center gap-3 text-[11px] font-mono" style={{ color: '#A1A1AA' }}>
+          <span>{selectedModel || 'Offline'}</span>
+          <span className="opacity-40">&middot;</span>
+          <span>Audio {(audioLevel * 100).toFixed(0)}%</span>
           {isHandsFree && (
             <>
-              <span>&middot;</span>
-              <span className="text-cyan-400 font-semibold tracking-wide">AUTO-CONVERSATION</span>
+              <span className="opacity-40">&middot;</span>
+              <span style={{ color: '#FFFFFF' }}>Hands-Free</span>
             </>
           )}
         </div>
       </div>
 
-      {/* Center 3D Holographic Energy Core */}
+      {/* Center Calm Luminous Monochrome Orb */}
       <div className="relative flex-1 w-full max-w-[620px] flex items-center justify-center my-auto min-h-[300px]">
         <HologramCore
           state={hologramState}
@@ -289,117 +293,121 @@ export function LiveHud() {
         />
       </div>
 
-      {/* Floating Subtitles & Live Dialogue Panel */}
-      <div className="z-10 w-full max-w-[700px] flex flex-col gap-2 mb-3">
+      {/* Floating Subtitles & Minimal Monochrome Controls */}
+      <div className="z-10 w-full max-w-[700px] flex flex-col gap-2.5 mb-2">
         {subtitleUserText || assistantText ? (
           <div
-            className="w-full rounded-2xl p-4 transition-all duration-300 backdrop-blur-md border shadow-lg"
+            className="w-full rounded-2xl p-4 transition-all duration-300 backdrop-blur-md"
             style={{
-              background: 'color-mix(in srgb, var(--color-surface) 75%, transparent)',
-              borderColor:
-                hologramState === 'listening'
-                  ? 'rgba(239, 68, 68, 0.3)'
-                  : hologramState === 'thinking'
-                    ? 'rgba(245, 158, 11, 0.3)'
-                    : 'var(--color-border)',
+              background: '#141417',
+              border: '1px solid rgba(255, 255, 255, 0.08)',
             }}
           >
-            {/* User Prompt / Audio query */}
             {subtitleUserText && (
-              <div className="flex items-start gap-2.5 text-xs text-[var(--color-text-secondary)] mb-1.5 font-mono">
+              <div
+                className="flex items-start gap-2.5 text-xs mb-2 font-mono"
+                style={{ color: '#A1A1AA' }}
+              >
                 <span
-                  className="px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider"
+                  className="px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider shrink-0"
                   style={{
-                    background: 'var(--color-bg-tertiary)',
-                    color: 'var(--color-text)',
+                    background: 'rgba(255, 255, 255, 0.08)',
+                    color: '#FFFFFF',
                   }}
                 >
-                  YOU
+                  You
                 </span>
-                <span className="flex-1 italic">{subtitleUserText}</span>
+                <span className="flex-1">{subtitleUserText}</span>
               </div>
             )}
 
-            {/* Assistant Response Subtitle */}
             {assistantText && (
-              <div className="flex items-start gap-2.5 text-sm leading-relaxed text-[var(--color-text)]">
+              <div
+                className="flex items-start gap-2.5 text-sm leading-relaxed"
+                style={{ color: '#FFFFFF' }}
+              >
                 <span
                   className="px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider font-mono shrink-0 mt-0.5"
                   style={{
-                    background: 'var(--color-accent-subtle)',
-                    color: 'var(--color-accent)',
+                    background: '#FFFFFF',
+                    color: '#09090B',
                   }}
                 >
                   AI
                 </span>
-                <p className="flex-1 max-h-[140px] overflow-y-auto pr-1">
-                  {assistantText}
-                </p>
+                <p className="flex-1 max-h-[140px] overflow-y-auto pr-1">{assistantText}</p>
               </div>
             )}
           </div>
         ) : (
-          <div className="text-center text-xs font-mono text-[var(--color-text-tertiary)] py-2">
-            PRESS <kbd className="px-1.5 py-0.5 rounded bg-[var(--color-bg-secondary)] border border-[var(--color-border)] text-[var(--color-text-secondary)]">SPACE</kbd> TO SPEAK &middot; CLICK SPHERE OR ENTER PROMPT BELOW
+          <div
+            className="text-center text-xs font-mono py-2"
+            style={{ color: '#A1A1AA' }}
+          >
+            Click the orb or press{' '}
+            <kbd
+              className="px-1.5 py-0.5 rounded"
+              style={{
+                background: '#141417',
+                border: '1px solid rgba(255, 255, 255, 0.08)',
+                color: '#FFFFFF',
+              }}
+            >
+              Space
+            </kbd>{' '}
+            to speak &middot; Auto-sends after 2.5s silence
           </div>
         )}
 
-        {/* HUD Control Bar & Input */}
+        {/* Monochrome Control Bar */}
         <div
-          className="flex items-center gap-2 rounded-2xl px-3 py-2 backdrop-blur-md border transition-all duration-300 shadow-md"
+          className="flex items-center gap-2 rounded-2xl px-3 py-2 backdrop-blur-md transition-all duration-300"
           style={{
-            background: 'color-mix(in srgb, var(--color-surface) 85%, transparent)',
-            borderColor: 'var(--color-border)',
+            background: '#141417',
+            border: '1px solid rgba(255, 255, 255, 0.08)',
           }}
         >
-          {/* Main Futuristic Hologram Mic Button */}
+          {/* Single-click Mic Button */}
           <button
             onClick={toggleMic}
             disabled={isTranscribing}
             className="relative p-2.5 rounded-xl transition-all cursor-pointer flex items-center justify-center shrink-0"
             style={{
-              background: isRecording
-                ? 'var(--color-error)'
-                : 'var(--color-accent-subtle)',
-              color: isRecording ? '#ffffff' : 'var(--color-accent)',
-              boxShadow: isRecording
-                ? '0 0 25px rgba(239, 68, 68, 0.5)'
-                : '0 0 15px rgba(0, 240, 255, 0.2)',
+              background: isRecording ? '#FFFFFF' : 'rgba(255, 255, 255, 0.08)',
+              color: isRecording ? '#09090B' : '#FFFFFF',
+              border: '1px solid rgba(255, 255, 255, 0.12)',
             }}
-            title={isRecording ? 'Stop recording (Space)' : 'Start voice input (Space)'}
+            title={isRecording ? 'Stop & send (Space)' : 'Tap once to speak (auto-sends on 2.5s silence)'}
           >
             {isTranscribing ? (
               <Loader2 size={18} className="animate-spin" />
             ) : isRecording ? (
-              <MicOff size={18} className="animate-pulse" />
+              <MicOff size={18} />
             ) : (
               <Mic size={18} />
             )}
           </button>
 
-          {/* Hands-Free Auto-Conversation Toggle */}
+          {/* Hands-Free Continuous Conversation Toggle */}
           <button
             onClick={toggleHandsFree}
-            className="relative px-2.5 py-2 rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shrink-0 border text-[11px] font-mono tracking-wider"
+            className="relative px-2.5 py-2 rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shrink-0 text-[11px] font-mono tracking-wider"
             style={{
-              background: isHandsFree
-                ? 'rgba(0, 240, 255, 0.15)'
-                : 'var(--color-bg-secondary)',
-              borderColor: isHandsFree ? 'var(--color-accent)' : 'var(--color-border)',
-              color: isHandsFree ? 'var(--color-accent)' : 'var(--color-text-secondary)',
-              boxShadow: isHandsFree ? '0 0 15px rgba(0, 240, 255, 0.2)' : 'none',
+              background: isHandsFree ? '#FFFFFF' : 'transparent',
+              border: '1px solid rgba(255, 255, 255, 0.08)',
+              color: isHandsFree ? '#09090B' : '#A1A1AA',
             }}
             title={
               isHandsFree
-                ? 'Hands-Free Mode: ACTIVE (listens automatically after AI finishes speaking)'
-                : 'Hands-Free Mode: OFF (click to enable continuous conversation)'
+                ? 'Hands-Free: ON (resumes listening 500ms after AI finishes speaking)'
+                : 'Hands-Free: OFF (click to enable continuous voice loop)'
             }
           >
-            <Radio size={14} className={isHandsFree ? 'animate-pulse text-cyan-400' : ''} />
+            <Radio size={14} className={isHandsFree ? 'animate-pulse' : ''} />
             <span className="hidden sm:inline">HANDS-FREE</span>
           </button>
 
-          {/* Quick HUD Text Input */}
+          {/* Monochrome Text Input */}
           <input
             ref={inputRef}
             type="text"
@@ -409,25 +417,26 @@ export function LiveHud() {
             disabled={isStreaming || modelLoading}
             placeholder={
               isRecording
-                ? 'Listening to microphone...'
+                ? 'Listening — pause 2.5s to send...'
                 : selectedModel
-                  ? 'Command Liquidity AI...'
+                  ? 'Message Liquidity AI...'
                   : 'Select model first (⌘K)...'
             }
-            className="flex-1 bg-transparent outline-none text-sm text-[var(--color-text)] placeholder:text-[var(--color-text-tertiary)] font-sans"
+            className="flex-1 min-w-0 bg-transparent outline-none text-sm font-sans placeholder:text-[#71717A]"
+            style={{ color: '#FFFFFF' }}
           />
 
-          {/* Stop / Cancel Action */}
-          {(isStreaming || isTtsSpeaking || isRecording) ? (
+          {/* Stop / Send Action */}
+          {isStreaming || isTtsSpeaking || isRecording ? (
             <button
-              onClick={() => {
-                if (isRecording) void stopRecording();
-                if (isStreaming) stopChatStream();
-                if (isTtsSpeaking) useTtsStore.getState().stop();
+              onClick={stopAll}
+              className="p-2 rounded-xl transition-colors shrink-0 cursor-pointer"
+              style={{
+                background: 'rgba(255, 255, 255, 0.14)',
+                color: '#FFFFFF',
+                border: '1px solid rgba(255, 255, 255, 0.12)',
               }}
-              className="p-2 rounded-xl transition-colors shrink-0 cursor-pointer text-white"
-              style={{ background: 'var(--color-error)' }}
-              title="Stop (Esc)"
+              title="Stop / Cancel (Esc)"
             >
               <Square size={16} />
             </button>
@@ -437,8 +446,8 @@ export function LiveHud() {
               disabled={!inputText.trim() || isStreaming || modelLoading}
               className="p-2 rounded-xl transition-colors shrink-0 cursor-pointer disabled:opacity-30 disabled:cursor-default"
               style={{
-                background: inputText.trim() ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
-                color: inputText.trim() ? 'white' : 'var(--color-text-tertiary)',
+                background: inputText.trim() ? '#FFFFFF' : 'rgba(255, 255, 255, 0.06)',
+                color: inputText.trim() ? '#09090B' : '#A1A1AA',
               }}
               title="Send (Enter)"
             >
@@ -448,12 +457,51 @@ export function LiveHud() {
         </div>
 
         {/* Keyboard shortcut hints */}
-        <div className="flex items-center justify-center gap-4 text-[10px] font-mono text-[var(--color-text-tertiary)] mt-0.5">
-          <span><kbd className="px-1 py-0.2 bg-[var(--color-bg-secondary)] border border-[var(--color-border)] rounded">Space</kbd> Mic</span>
+        <div
+          className="flex items-center justify-center gap-4 text-[10px] font-mono mt-0.5"
+          style={{ color: '#71717A' }}
+        >
+          <span>
+            <kbd
+              className="px-1 rounded"
+              style={{
+                background: '#141417',
+                border: '1px solid rgba(255,255,255,0.08)',
+                color: '#A1A1AA',
+              }}
+            >
+              Space
+            </kbd>{' '}
+            Mic
+          </span>
           <span>&middot;</span>
-          <span><kbd className="px-1 py-0.2 bg-[var(--color-bg-secondary)] border border-[var(--color-border)] rounded">Esc</kbd> Stop</span>
+          <span>
+            <kbd
+              className="px-1 rounded"
+              style={{
+                background: '#141417',
+                border: '1px solid rgba(255,255,255,0.08)',
+                color: '#A1A1AA',
+              }}
+            >
+              Esc
+            </kbd>{' '}
+            Interrupt
+          </span>
           <span>&middot;</span>
-          <span><kbd className="px-1 py-0.2 bg-[var(--color-bg-secondary)] border border-[var(--color-border)] rounded">Enter</kbd> Send</span>
+          <span>
+            <kbd
+              className="px-1 rounded"
+              style={{
+                background: '#141417',
+                border: '1px solid rgba(255,255,255,0.08)',
+                color: '#A1A1AA',
+              }}
+            >
+              Enter
+            </kbd>{' '}
+            Send
+          </span>
         </div>
       </div>
     </div>

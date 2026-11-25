@@ -23,15 +23,18 @@ logger = logging.getLogger("openjarvis.audio")
 router = APIRouter(prefix="/v1/audio", tags=["audio"])
 
 # ---------------------------------------------------------------------------
-# Faster-Whisper Speech-to-Text (CPU, int8, 4 threads)
+# Faster-Whisper Speech-to-Text (CPU, int8, 6 threads, small model)
 # ---------------------------------------------------------------------------
 
 _whisper_lock = threading.Lock()
 _whisper_model = None
+_WHISPER_INITIAL_PROMPT = (
+    "Liquidity AI, Python, engineering, code, terminal, Chrome, files, Windows PowerShell"
+)
 
 
 def get_whisper_model():
-    """Lazy-load the Faster-Whisper model on CPU using int8 quantization and 4 threads."""
+    """Lazy-load the Faster-Whisper small model on CPU using int8 quantization and 6 threads."""
     global _whisper_model
     if _whisper_model is None:
         with _whisper_lock:
@@ -39,25 +42,27 @@ def get_whisper_model():
                 from faster_whisper import WhisperModel
 
                 logger.info(
-                    "Loading faster-whisper base.en on CPU (int8, 4 threads, 0 VRAM)..."
+                    "Loading faster-whisper small on CPU (int8, 6 threads, 0 VRAM)..."
                 )
                 _whisper_model = WhisperModel(
-                    "base.en",
+                    "small",
                     device="cpu",
                     compute_type="int8",
-                    cpu_threads=4,
+                    cpu_threads=6,
                 )
-                logger.info("Faster-whisper base.en ready on CPU.")
+                logger.info("Faster-whisper small ready on CPU.")
     return _whisper_model
 
 
 def transcribe_audio_file(file_path: str, language: str = "en") -> str:
-    """Transcribe an audio file using Faster-Whisper on CPU."""
+    """Transcribe an audio file using Faster-Whisper small on CPU with VAD and beam search."""
     model = get_whisper_model()
     segments, _ = model.transcribe(
         file_path,
         language=language if language != "auto" else None,
-        beam_size=1,
+        beam_size=5,
+        vad_filter=True,
+        initial_prompt=_WHISPER_INITIAL_PROMPT,
         temperature=0.0,
     )
     return " ".join(s.text.strip() for s in segments if s.text).strip()
@@ -193,7 +198,7 @@ class SpeechRequest(BaseModel):
 @router.post("/transcriptions")
 async def audio_transcriptions(
     file: UploadFile = File(...),
-    model: Optional[str] = Form("base.en"),
+    model: Optional[str] = Form("small"),
     language: Optional[str] = Form("en"),
     response_format: Optional[str] = Form("json"),
 ):
@@ -267,10 +272,12 @@ async def audio_health():
         "status": "ok",
         "stt": {
             "backend": "faster-whisper",
-            "model": "base.en",
+            "model": "small",
             "device": "cpu",
             "compute_type": "int8",
-            "cpu_threads": 4,
+            "cpu_threads": 6,
+            "vad_filter": True,
+            "beam_size": 5,
             "vram_usage": "0 MB",
         },
         "tts": {
