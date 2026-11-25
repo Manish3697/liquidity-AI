@@ -7,15 +7,18 @@ preserving all 6 GB VRAM of the RTX 4050 exclusively for the LLM (Ollama).
 from __future__ import annotations
 
 import asyncio
+import difflib
 import io
 import logging
 import os
+import re
 import tempfile
 import threading
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
+import httpx
+from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel
 
 logger = logging.getLogger("openjarvis.audio")
@@ -28,9 +31,207 @@ router = APIRouter(prefix="/v1/audio", tags=["audio"])
 
 _whisper_lock = threading.Lock()
 _whisper_model = None
+
 _WHISPER_INITIAL_PROMPT = (
     "Liquidity AI, Python, engineering, code, terminal, Chrome, files, Windows PowerShell"
 )
+_WHISPER_HOTWORDS = (
+    "ChatGPT, Gemini, Claude, Liquidity AI, Ollama, Python, PowerShell, "
+    "Rust, JavaScript, SolidWorks, Arduino, ESP32"
+)
+
+_PHONETIC_PHRASE_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            r"\b(?:chagipati|chagibiti|chagipt|chagpt|chat\s*gbt|chat\s*gpt|chat-gpt|chad\s*gpt|chat\s*jept)\b",
+            re.IGNORECASE,
+        ),
+        "ChatGPT",
+    ),
+    (
+        re.compile(
+            r"\b(?:gemni|gemeni|geminy|jemini|jemni|jimini|gemini)\b",
+            re.IGNORECASE,
+        ),
+        "Gemini",
+    ),
+    (
+        re.compile(
+            r"\b(?:claud|cloude|klod|claude)\b",
+            re.IGNORECASE,
+        ),
+        "Claude",
+    ),
+    (
+        re.compile(
+            r"\b(?:likwidity|likuidity|liqudity|liquidty|liquidity)(?:\s+a\.?\s*i\.?)?\b",
+            re.IGNORECASE,
+        ),
+        "Liquidity AI",
+    ),
+    (
+        re.compile(
+            r"\b(?:olama|ohlama|o\s+llama|ollama)\b",
+            re.IGNORECASE,
+        ),
+        "Ollama",
+    ),
+    (
+        re.compile(r"\b(?:pyton|pithon|pie\s+thon|python)\b", re.IGNORECASE),
+        "Python",
+    ),
+    (
+        re.compile(r"\b(?:power\s+shell|powershel|power-shell|powershell)\b", re.IGNORECASE),
+        "PowerShell",
+    ),
+    (
+        re.compile(r"\b(?:java\s+script|javascript)\b", re.IGNORECASE),
+        "JavaScript",
+    ),
+    (
+        re.compile(r"\b(?:solid\s+works|solidwork|solidworks)\b", re.IGNORECASE),
+        "SolidWorks",
+    ),
+    (
+        re.compile(r"\b(?:ardweeno|ardwino|ardino|arduino)\b", re.IGNORECASE),
+        "Arduino",
+    ),
+    (
+        re.compile(r"\b(?:e\s*s\s*p\s*-?\s*32|esp\s+thirty\s*-?\s*two|esp32)\b", re.IGNORECASE),
+        "ESP32",
+    ),
+)
+
+_FUZZY_CANONICAL_TERMS: tuple[str, ...] = (
+    "ChatGPT",
+    "Gemini",
+    "Claude",
+    "Liquidity",
+    "Ollama",
+    "Python",
+    "PowerShell",
+    "JavaScript",
+    "SolidWorks",
+    "Arduino",
+    "ESP32",
+)
+
+_AUTOCORRECT_SYSTEM_PROMPT = (
+    "Fix any speech-to-text phonetic or spelling errors in this transcript "
+    "while preserving exact meaning. Return ONLY the corrected text."
+)
+
+
+def _apply_phonetic_and_fuzzy_fixes(text: str) -> str:
+    """Layer 1: Deterministic phonetic rules + fuzzy canonical term matching."""
+    if not text:
+        return ""
+
+    fixed = text
+    for pattern, replacement in _PHONETIC_PHRASE_RULES:
+        fixed = pattern.sub(replacement, fixed)
+
+    # Fuzzy single-token pass for distinctive multi-syllable technical names
+    def _replace_fuzzy(match: re.Match[str]) -> str:
+        word = match.group(0)
+        if len(word) < 5:
+            return word
+        lower = word.lower()
+        # Skip if already exact canonical
+        for term in _FUZZY_CANONICAL_TERMS:
+            if lower == term.lower():
+                return term
+        best_term = None
+        best_ratio = 0.0
+        for term in _FUZZY_CANONICAL_TERMS:
+            ratio = difflib.SequenceMatcher(None, lower, term.lower()).ratio()
+            if ratio > best_ratio:
+                best_ratio = ratio
+                best_term = term
+        if best_term is not None and best_ratio >= 0.78:
+            return "Liquidity AI" if best_term == "Liquidity" else best_term
+        return word
+
+    fixed = re.sub(r"\b[A-Za-z][A-Za-z0-9]{4,}\b", _replace_fuzzy, fixed)
+    # Collapse duplicate "Liquidity AI AI" if "Liquidity" matched before "AI"
+    fixed = re.sub(r"\bLiquidity AI(?:\s+AI)+\b", "Liquidity AI", fixed, flags=re.IGNORECASE)
+    return re.sub(r"\s{2,}", " ", fixed).strip()
+
+
+def _resolve_ollama_autocorrect_target() -> tuple[str, str]:
+    """Return (ollama_host, model_name) keeping the active VRAM model hot."""
+    host = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
+    model = os.environ.get("OPENJARVIS_AUTOCORRECT_MODEL", "")
+    if not model:
+        try:
+            from openjarvis.core.config import load_config
+
+            cfg = load_config()
+            cfg_host = getattr(cfg.engine.ollama, "host", "")
+            if cfg_host:
+                host = cfg_host.rstrip("/")
+            model = getattr(cfg.intelligence, "default_model", "") or ""
+        except Exception:
+            pass
+    return host, (model or "qwen3.5:2b")
+
+
+def _ollama_context_cleanup(text: str) -> str:
+    """Layer 2: Fast local Ollama context-aware transcript cleanup."""
+    if not text or len(text) < 3:
+        return text
+
+    host, model = _resolve_ollama_autocorrect_target()
+    payload = {
+        "model": model,
+        "stream": False,
+        "think": False,
+        "options": {
+            "temperature": 0.0,
+            "num_predict": 80,
+        },
+        "messages": [
+            {"role": "system", "content": _AUTOCORRECT_SYSTEM_PROMPT},
+            {"role": "user", "content": text},
+        ],
+    }
+
+    try:
+        resp = httpx.post(f"{host}/api/chat", json=payload, timeout=4.0)
+        if resp.status_code != 200:
+            return text
+        data = resp.json()
+        raw_out = ((data.get("message") or {}).get("content") or "").strip()
+        # Strip any residual think tags or surrounding quotes
+        cleaned = re.sub(r"<think>[\s\S]*?</think>\s*", "", raw_out, flags=re.IGNORECASE).strip()
+        if (
+            len(cleaned) >= 2
+            and cleaned[0] == cleaned[-1]
+            and cleaned[0] in ('"', "'")
+        ):
+            cleaned = cleaned[1:-1].strip()
+        # Sanity guard: reject empty outputs or responses that invent extra clauses
+        if not cleaned or len(cleaned) > len(text) + max(25, len(text) // 2):
+            return text
+        return cleaned
+    except Exception as exc:
+        logger.debug("Ollama transcript cleanup skipped: %s", exc)
+        return text
+
+
+def _normalize_transcript(text: str, *, use_llm: bool = True) -> str:
+    """Two-layer speech transcript autocorrect (phonetic/fuzzy + fast Ollama cleanup)."""
+    cleaned = text.strip()
+    if not cleaned:
+        return ""
+
+    layer1 = _apply_phonetic_and_fuzzy_fixes(cleaned)
+    if not use_llm:
+        return layer1
+
+    layer2 = _ollama_context_cleanup(layer1)
+    # Re-apply deterministic domain rules in case the LLM slightly altered casing
+    return _apply_phonetic_and_fuzzy_fixes(layer2)
 
 
 def get_whisper_model():
@@ -55,17 +256,23 @@ def get_whisper_model():
 
 
 def transcribe_audio_file(file_path: str, language: str = "en") -> str:
-    """Transcribe an audio file using Faster-Whisper small on CPU with VAD and beam search."""
+    """Transcribe an audio file using Faster-Whisper small on CPU and normalize output."""
     model = get_whisper_model()
-    segments, _ = model.transcribe(
-        file_path,
-        language=language if language != "auto" else None,
-        beam_size=5,
-        vad_filter=True,
-        initial_prompt=_WHISPER_INITIAL_PROMPT,
-        temperature=0.0,
-    )
-    return " ".join(s.text.strip() for s in segments if s.text).strip()
+    kwargs = {
+        "language": language if language != "auto" else None,
+        "beam_size": 5,
+        "vad_filter": True,
+        "initial_prompt": _WHISPER_INITIAL_PROMPT,
+        "hotwords": _WHISPER_HOTWORDS,
+        "temperature": 0.0,
+    }
+    try:
+        segments, _ = model.transcribe(file_path, **kwargs)
+    except TypeError:
+        kwargs.pop("hotwords", None)
+        segments, _ = model.transcribe(file_path, **kwargs)
+    raw_text = " ".join(s.text.strip() for s in segments if s.text).strip()
+    return _normalize_transcript(raw_text)
 
 
 # ---------------------------------------------------------------------------
@@ -114,12 +321,10 @@ def synthesize_speech_pyttsx3(text: str, speed: float = 1.0) -> bytes:
 
         try:
             engine = pyttsx3.init()
-            # Set rate and volume
             rate = engine.getProperty("rate")
             engine.setProperty("rate", int(rate * max(0.5, min(2.0, speed))))
             engine.setProperty("volume", 1.0)
 
-            # Use clean English voice if available (e.g. Zira or David)
             voices = engine.getProperty("voices")
             for v in voices:
                 if "zira" in v.name.lower() or "david" in v.name.lower():
@@ -148,7 +353,6 @@ def synthesize_speech_offline(
     if not clean_text:
         return b""
 
-    # Try Kokoro ONNX first if models are installed
     kokoro = get_kokoro_tts()
     if kokoro is not None:
         try:
@@ -167,7 +371,6 @@ def synthesize_speech_offline(
                 "Kokoro synthesis failed (%s), falling back to native engine", exc
             )
 
-    # Fast, dependable native offline CPU fallback
     return synthesize_speech_pyttsx3(clean_text, speed=speed)
 
 
@@ -278,6 +481,7 @@ async def audio_health():
             "cpu_threads": 6,
             "vad_filter": True,
             "beam_size": 5,
+            "autocorrect": True,
             "vram_usage": "0 MB",
         },
         "tts": {

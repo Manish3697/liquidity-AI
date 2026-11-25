@@ -216,18 +216,17 @@ export function LiveHud() {
   return (
     <div
       className="relative flex flex-col items-center justify-between h-full w-full overflow-hidden px-4 py-4 select-none"
-      style={{ background: '#09090B' }}
+      style={{ background: '#000000' }}
     >
-      {/* Subtle monochrome ambient halo backdrop */}
+      {/* Subtle warm golden ambient halo behind the pure #000000 J.A.R.V.I.S. canvas */}
       <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
         <div
-          className="w-[460px] h-[460px] rounded-full transition-all duration-1000 pointer-events-none"
+          className="w-[480px] h-[480px] rounded-full transition-all duration-1000 pointer-events-none"
           style={{
-            border: '1px solid rgba(255, 255, 255, 0.05)',
             background:
               hologramState === 'idle'
-                ? 'radial-gradient(circle, rgba(255,255,255,0.03) 0%, transparent 70%)'
-                : 'radial-gradient(circle, rgba(255,255,255,0.065) 0%, transparent 70%)',
+                ? 'radial-gradient(circle, rgba(255,157,28,0.06) 0%, transparent 68%)'
+                : 'radial-gradient(circle, rgba(255,184,77,0.12) 0%, transparent 70%)',
           }}
         />
       </div>
@@ -240,22 +239,22 @@ export function LiveHud() {
             background: '#141417',
             border:
               hologramState === 'listening' || hologramState === 'speaking'
-                ? '1px solid rgba(255, 255, 255, 0.24)'
+                ? '1px solid rgba(255, 184, 77, 0.35)'
                 : '1px solid rgba(255, 255, 255, 0.08)',
-            color: hologramState === 'idle' ? '#A1A1AA' : '#FFFFFF',
+            color: hologramState === 'idle' ? '#A1A1AA' : '#FFD166',
           }}
         >
           {hologramState === 'listening' ? (
             <span className="relative flex h-2 w-2">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-60" />
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-white" />
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full opacity-70" style={{ background: '#FFB84D' }} />
+              <span className="relative inline-flex rounded-full h-2 w-2" style={{ background: '#FFD166' }} />
             </span>
           ) : hologramState === 'thinking' ? (
-            <Loader2 size={12} className="animate-spin text-white" />
+            <Loader2 size={12} className="animate-spin" style={{ color: '#FFB84D' }} />
           ) : hologramState === 'speaking' ? (
-            <Volume2 size={12} className="text-white" />
+            <Volume2 size={12} style={{ color: '#FFD166' }} />
           ) : (
-            <span className="w-2 h-2 rounded-full bg-white/40" />
+            <span className="w-2 h-2 rounded-full" style={{ background: '#FF9D1C', opacity: 0.7 }} />
           )}
 
           <span className="font-medium">
