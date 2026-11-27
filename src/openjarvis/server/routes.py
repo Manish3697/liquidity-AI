@@ -905,10 +905,12 @@ def _handle_agent(
     if platform.system() == "Windows":
         from openjarvis.core.types import Message, Role
         ps_reminder = (
-            "Operating System Reminder: This system runs Windows. When listing files "
-            "or running shell/terminal commands, ALWAYS use the `shell_exec` tool with "
-            "Windows PowerShell commands (such as Get-ChildItem instead of Linux ls, "
-            "Get-Content instead of cat, Select-String instead of grep). Never use Linux ls."
+            "Operating System Reminder: This is Windows 11. You HAVE live local tools "
+            "(get_system_info, find_local_file, open_file_or_app, write_workspace_file, "
+            "clipboard_tool, file_read, shell_exec, nex_browse_task, browser_action). "
+            "Call get_system_info for drive storage/RAM/CPU/battery, find_local_file to search "
+            "Desktop/Documents/Downloads, and PowerShell via shell_exec. Never claim you "
+            "cannot access local files, drives, or Desktop."
         )
         if not any(ps_reminder in (m.text or "") for m in ctx.conversation.messages):
             ctx.conversation.add(Message(role=Role.SYSTEM, content=ps_reminder))

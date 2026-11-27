@@ -33,6 +33,9 @@ _WINDOWS_OS_TOOLS = frozenset(
         "open_file_or_app",
         "write_workspace_file",
         "clipboard_tool",
+        "get_system_info",
+        "nex_browse_task",
+        "browser_action",
     }
 )
 

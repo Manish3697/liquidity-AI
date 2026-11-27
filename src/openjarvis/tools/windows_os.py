@@ -7,8 +7,11 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
+
+import psutil
 
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
@@ -16,6 +19,11 @@ from openjarvis.security.file_policy import is_sensitive_file
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
 logger = logging.getLogger(__name__)
+try:
+    # Prime non-blocking CPU percent sampling so calls complete in <20 ms
+    psutil.cpu_percent(interval=None)
+except Exception:
+    pass
 
 # Heavy system/build folders skipped during local file search
 _SKIP_DIRS: frozenset[str] = frozenset(
@@ -683,6 +691,125 @@ def clipboard_tool(
     )
 
 
+def get_system_info() -> ToolResult:
+    """Return Windows drive capacities/free space, RAM usage, CPU load, and battery status in <20 ms."""
+    t0 = time.perf_counter()
+    drives: List[Dict[str, Any]] = []
+    seen_mounts: set[str] = set()
+
+    try:
+        partitions = psutil.disk_partitions(all=False)
+    except OSError:
+        partitions = []
+
+    for part in partitions:
+        opts_lower = (part.opts or "").lower()
+        if "cdrom" in opts_lower or not part.fstype:
+            continue
+        mount = part.mountpoint
+        norm_mount = os.path.normcase(mount)
+        if norm_mount in seen_mounts:
+            continue
+        try:
+            usage = shutil.disk_usage(mount)
+        except OSError:
+            continue
+        seen_mounts.add(norm_mount)
+        total_gb = round(usage.total / (1024**3), 2)
+        used_gb = round(usage.used / (1024**3), 2)
+        free_gb = round(usage.free / (1024**3), 2)
+        pct = round((usage.used / usage.total) * 100.0, 1) if usage.total else 0.0
+        drives.append(
+            {
+                "mount": mount,
+                "fstype": part.fstype,
+                "total_gb": total_gb,
+                "used_gb": used_gb,
+                "free_gb": free_gb,
+                "percent_used": pct,
+            }
+        )
+
+    # Ensure C:\ is reported on Windows if partition enumeration omitted it
+    if os.name == "nt" and os.path.normcase("C:\\") not in seen_mounts and Path("C:\\").exists():
+        try:
+            usage = shutil.disk_usage("C:\\")
+            total_gb = round(usage.total / (1024**3), 2)
+            used_gb = round(usage.used / (1024**3), 2)
+            free_gb = round(usage.free / (1024**3), 2)
+            pct = round((usage.used / usage.total) * 100.0, 1) if usage.total else 0.0
+            drives.insert(
+                0,
+                {
+                    "mount": "C:\\",
+                    "fstype": "NTFS",
+                    "total_gb": total_gb,
+                    "used_gb": used_gb,
+                    "free_gb": free_gb,
+                    "percent_used": pct,
+                },
+            )
+        except OSError:
+            pass
+
+    vm = psutil.virtual_memory()
+    ram = {
+        "total_gb": round(vm.total / (1024**3), 2),
+        "used_gb": round(vm.used / (1024**3), 2),
+        "available_gb": round(vm.available / (1024**3), 2),
+        "percent": round(vm.percent, 1),
+    }
+
+    cpu_pct = round(psutil.cpu_percent(interval=None), 1)
+    cpu_cores = os.cpu_count() or 1
+
+    battery_info: Optional[Dict[str, Any]] = None
+    try:
+        batt = psutil.sensors_battery()
+    except Exception:
+        batt = None
+    if batt is not None:
+        battery_info = {
+            "percent": round(float(batt.percent), 1),
+            "power_plugged": bool(batt.power_plugged),
+            "secsleft": int(batt.secsleft) if isinstance(batt.secsleft, (int, float)) else None,
+        }
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+    lines = ["System & Storage Summary:"]
+    for d in drives:
+        lines.append(
+            f"- Drive {d['mount']} ({d['fstype']}): "
+            f"{d['free_gb']:.2f} GB free / {d['total_gb']:.2f} GB total "
+            f"({d['used_gb']:.2f} GB used, {d['percent_used']:.1f}%)"
+        )
+    lines.append(
+        f"- RAM: {ram['used_gb']:.2f} GB used / {ram['total_gb']:.2f} GB total "
+        f"({ram['available_gb']:.2f} GB free, {ram['percent']:.1f}%)"
+    )
+    lines.append(f"- CPU: {cpu_pct:.1f}% load across {cpu_cores} logical cores")
+    if battery_info is not None:
+        status = "Plugged in" if battery_info["power_plugged"] else "On battery"
+        lines.append(f"- Battery: {battery_info['percent']:.0f}% ({status})")
+    else:
+        lines.append("- Battery: Not detected / AC desktop")
+
+    return ToolResult(
+        tool_name="get_system_info",
+        content="\n".join(lines),
+        success=True,
+        metadata={
+            "drives": drives,
+            "ram": ram,
+            "cpu_percent": cpu_pct,
+            "cpu_cores": cpu_cores,
+            "battery": battery_info,
+            "elapsed_ms": elapsed_ms,
+        },
+    )
+
+
 @ToolRegistry.register("find_local_file")
 class FindLocalFileTool(BaseTool):
     """Search user folders (Desktop, Documents, Downloads) for files or folders."""
@@ -801,13 +928,34 @@ class ClipboardTool(BaseTool):
         )
 
 
+@ToolRegistry.register("get_system_info")
+class GetSystemInfoTool(BaseTool):
+    """Return local Windows drive space, RAM, CPU, and battery stats."""
+
+    tool_id = "get_system_info"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name="get_system_info",
+            description="Get local Windows drive capacities/free space (C:, D:), RAM usage, CPU load, and battery status.",
+            parameters={"type": "object", "properties": {}},
+            category="system",
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return get_system_info()
+
+
 __all__ = [
     "ClipboardTool",
     "FindLocalFileTool",
+    "GetSystemInfoTool",
     "OpenFileOrAppTool",
     "WriteWorkspaceFileTool",
     "clipboard_tool",
     "find_local_file",
+    "get_system_info",
     "open_file_or_app",
     "write_workspace_file",
 ]

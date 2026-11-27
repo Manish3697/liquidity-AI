@@ -40,23 +40,27 @@ _COMPLEX_PATTERNS = [
     r"(\\|/)[a-zA-Z0-9_\-\.]+",
     r"[A-Za-z]:\\",
     r"~/",
-    # Windows OS tools: clipboard, workspace, local files/apps
+    # Windows OS tools: clipboard, workspace, local files/apps, drives/system stats
     r"\b(clipboard|liquidityworkspace|workspace|desktop|downloads|documents)\b",
+    r"\b(drive|storage|disk|free\s+space|disk\s+space|space\s+left|pc|computer|ram|cpu|battery)\b",
+    r"(?:^|\s)[a-zA-Z]:(?:\\|/|\b)",
+    r"\b(system\s+(?:info|status|stats|health|specs|usage|memory)|my\s+system)\b",
     r"\b(notepad|calculator|calc|explorer|file\s+explorer|mspaint|paint|windows\s+terminal|taskmgr|task\s+manager|vscode|vs\s*code|chrome)\b",
-    r"\b(find|locate|search\s+for)\s+(a\s+|an\s+|my\s+|the\s+)?(local\s+)?(file|files|folder|folders|directory|document|note|notes|app|application|program)\b",
-    r"\b(open|launch|start)\s+(a\s+|an\s+|my\s+|the\s+)?(local\s+)?(file|files|folder|folders|directory|app|application|program|notepad|calculator|calc|explorer|code|chrome|mspaint|paint|wt|taskmgr)\b",
+    r"\b(find|locate|check|see|show|inspect|list|search\s+for)\s+(a\s+|an\s+|my\s+|the\s+)?(local\s+)?(file|files|folder|folders|directory|document|note|notes|app|application|program|drive|storage|disk|desktop|downloads|documents|pc|computer|system|ram|cpu|battery)\b",
+    r"\b(open|launch|start|visit|go\s+to|check)\s+(a\s+|an\s+|my\s+|the\s+)?(local\s+)?(file|files|folder|folders|directory|app|application|program|notepad|calculator|calc|explorer|code|chrome|mspaint|paint|wt|taskmgr|website|site|url|page)\b",
     r"\b(write|create|save|update|make)\s+(a\s+|an\s+|my\s+)?(test\s+)?(note|notes|file|markdown|csv|json|script|memo|todo|checklist)\b",
-    r"\b(find_local_file|open_file_or_app|write_workspace_file|clipboard_tool)\b",
-    # Code execution / interpreter
-    r"\b(run|execute|eval|evaluate|debug|test)\s+(the\s+)?(code|script|program|python|command)\b",
-    r"\b(code_interpreter|python\s+script|execute\s+this|run\s+this)\b",
-    # Web search / browsing
-    r"\b(search\s+(the\s+)?web|web\s+search|google|browse|look\s+up\s+online|search\s+online|find\s+online)\b",
+    r"\b(find_local_file|open_file_or_app|write_workspace_file|clipboard_tool|get_system_info|nex_browse_task|browser_action)\b",
+    # Web search / browsing / URLs
+    r"\b(search\s+(the\s+)?web|web\s+search|google|browse|browser|website|url|look\s+up\s+online|search\s+online|find\s+online)\b",
+    r"(?:https?://|www\.)\S+",
     r"\b(latest\s+news|current\s+weather|today'?s\s+news)\b",
     # Terminal / Shell commands
     r"\b(terminal|powershell|cmd|bash|shell|shell_exec|command\s+line|cli)\b",
     r"\b(run\s+command|execute\s+command|in\s+terminal|in\s+powershell|in\s+shell)\b",
     r"\b(get-childitem|get-content|select-string|mkdir|rmdir)\b",
+    # Code execution / interpreter
+    r"\b(run|execute|eval|evaluate|debug|test)\s+(the\s+)?(code|script|program|python|command)\b",
+    r"\b(code_interpreter|python\s+script|execute\s+this|run\s+this)\b",
     # Multi-step workflows
     r"\b(step\s+by\s+step|multi-?step|workflow|plan\s+and\s+execute|automate)\b",
 ]

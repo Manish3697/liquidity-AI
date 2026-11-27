@@ -71,7 +71,7 @@ def test_is_simple_question_rejects_complex_queries():
     # Multi-step workflows
     assert is_simple_question("plan and execute step by step") is False
 
-    # Phase 3A: Windows OS tools -> route to AGENTIC_DEEP
+    # Phase 3A & 3B: Windows OS, drives/system, and browser tools -> route to AGENTIC_DEEP
     assert classify_route("What is 15 * 4?") == FAST_DIRECT
     for deep_prompt in (
         "Read my clipboard",
@@ -84,6 +84,14 @@ def test_is_simple_question_rejects_complex_queries():
         "Open local file summary.md",
         "Launch vscode",
         "Open ~/LiquidityWorkspace",
+        "see my C drive storage and say",
+        "check my desktop",
+        "how much free disk space on D:",
+        "check my RAM and CPU usage",
+        "what is my battery level",
+        "open website https://python.org",
+        "check www.example.com in chrome",
+        "browse github.com",
     ):
         assert is_simple_question(deep_prompt) is False, deep_prompt
         assert classify_route(deep_prompt) == AGENTIC_DEEP, deep_prompt

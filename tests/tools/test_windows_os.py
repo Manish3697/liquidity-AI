@@ -16,6 +16,7 @@ from openjarvis.tools.windows_os import (
     WriteWorkspaceFileTool,
     clipboard_tool,
     find_local_file,
+    get_system_info,
     open_file_or_app,
     write_workspace_file,
 )
@@ -39,6 +40,7 @@ class TestRegistrationAndSpecs:
             "open_file_or_app",
             "write_workspace_file",
             "clipboard_tool",
+            "get_system_info",
         ):
             assert ToolRegistry.contains(name), f"{name} missing from ToolRegistry"
 
@@ -60,6 +62,7 @@ class TestRegistrationAndSpecs:
             "open_file_or_app",
             "write_workspace_file",
             "clipboard_tool",
+            "get_system_info",
         }.issubset(names)
 
     def test_tool_specs_and_wrappers(self):
@@ -286,3 +289,17 @@ class TestClipboardTool:
     def test_clipboard_validation_errors(self):
         assert clipboard_tool(action="write", text=None).success is False
         assert clipboard_tool(action="delete").success is False
+
+
+class TestGetSystemInfo:
+    """Tests for get_system_info fast local drive, RAM, CPU, and battery lookup."""
+
+    def test_get_system_info_returns_drives_ram_cpu_fast(self):
+        res = get_system_info()
+        assert res.success is True
+        assert "RAM:" in res.content
+        assert "CPU:" in res.content
+        assert res.metadata["ram"]["total_gb"] > 0
+        assert res.metadata["drives"], "Expected at least one local drive"
+        # Should execute nearly instantaneously without blocking sleep
+        assert res.metadata["elapsed_ms"] < 500.0
