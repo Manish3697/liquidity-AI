@@ -315,7 +315,10 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
     is_simple = (
         _is_real_engine
         and not request_body.tools
-        and is_simple_question(query_text_for_complexity)
+        and is_simple_question(
+            query_text_for_complexity,
+            messages=request_body.messages,
+        )
     )
 
     if is_simple:
@@ -906,11 +909,13 @@ def _handle_agent(
         from openjarvis.core.types import Message, Role
         ps_reminder = (
             "Operating System Reminder: This is Windows 11. You HAVE live local tools "
-            "(get_system_info, find_local_file, open_file_or_app, write_workspace_file, "
-            "clipboard_tool, file_read, shell_exec, nex_browse_task, browser_action). "
-            "Call get_system_info for drive storage/RAM/CPU/battery, find_local_file to search "
-            "Desktop/Documents/Downloads, and PowerShell via shell_exec. Never claim you "
-            "cannot access local files, drives, or Desktop."
+            "(get_system_info, find_largest_files, find_local_file, open_file_or_app, "
+            "write_workspace_file, clipboard_tool, file_read, shell_exec, nex_browse_task, "
+            "browser_action). Execute safe read-only tools (get_system_info, "
+            "find_largest_files, find_local_file) IMMEDIATELY — never ask 'Would you like "
+            "me to proceed?' first, and never claim you cannot access local files, drives, "
+            "or Desktop. Use find_largest_files instead of slow recursive Get-ChildItem C:\\ "
+            "for disk space analysis."
         )
         if not any(ps_reminder in (m.text or "") for m in ctx.conversation.messages):
             ctx.conversation.add(Message(role=Role.SYSTEM, content=ps_reminder))

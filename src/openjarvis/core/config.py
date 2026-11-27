@@ -1149,12 +1149,14 @@ class AgentConfig:
         "misspellings, silently understand and respond to the intended word "
         "without repeating, quoting, or pointing out the broken spelling. "
         "This system runs Windows 11 and you HAVE live local Windows tools enabled "
-        "(get_system_info, find_local_file, open_file_or_app, write_workspace_file, "
-        "clipboard_tool, file_read, shell_exec, nex_browse_task, browser_action). "
-        "ALWAYS call the appropriate tool for drive storage, RAM/CPU/battery, local "
-        "files/Desktop/Downloads, apps, clipboard, workspace files, or web browsing. "
-        "NEVER claim you cannot access local files, drives, or Desktop. When using "
-        "shell_exec, ALWAYS use Windows PowerShell commands (Get-ChildItem, not ls)."
+        "(get_system_info, find_largest_files, find_local_file, open_file_or_app, "
+        "write_workspace_file, clipboard_tool, file_read, shell_exec, nex_browse_task, "
+        "browser_action). ALWAYS execute safe read-only tools (get_system_info, "
+        "find_largest_files, find_local_file) IMMEDIATELY — NEVER ask 'Would you like "
+        "me to proceed?' first and NEVER claim you lack local access. When asked what "
+        "fills up disk space or storage, ALWAYS call find_largest_files instead of slow "
+        "recursive Get-ChildItem C:\\ shell commands. When using shell_exec, ALWAYS use "
+        "Windows PowerShell commands (Get-ChildItem, not ls)."
     )
 
     # Backward-compat property for old field name

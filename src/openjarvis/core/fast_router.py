@@ -31,6 +31,24 @@ _GREETING_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# Short user confirmations/continuations MUST stay on the AGENTIC_DEEP lane
+# so tool state and follow-up actions keep working seamlessly.
+_CONFIRMATION_PATTERN = re.compile(
+    r"^\s*(?:"
+    r"yes|yeah|yep|yup|yea|ya|ok|okay|k|sure|confirm|confirmed|"
+    r"proceed|continue|go\s+ahead|do\s+it|do\s+that|run\s+it|check\s+it|"
+    r"affirmative|sounds\s+good|please\s+do|go\s+for\s+it"
+    r")(?:\s*(?:,|please|now|ahead|and\s+(?:check|run|proceed|do\s+it)))*[!.?\s]*$",
+    re.IGNORECASE,
+)
+
+_PROPOSED_TOOL_ACTION_PATTERN = re.compile(
+    r"(would\s+you\s+like|shall\s+i|should\s+i|want\s+me\s+to|"
+    r"search|scan|check|find|open|run|list|analyze|inspect|"
+    r"file|folder|drive|storage|disk|browser|clipboard|workspace)\b",
+    re.IGNORECASE,
+)
+
 # Patterns indicating tool usage, file operations, code execution, web search, or shell commands
 _COMPLEX_PATTERNS = [
     # File operations & paths
@@ -49,7 +67,8 @@ _COMPLEX_PATTERNS = [
     r"\b(find|locate|check|see|show|inspect|list|search\s+for)\s+(a\s+|an\s+|my\s+|the\s+)?(local\s+)?(file|files|folder|folders|directory|document|note|notes|app|application|program|drive|storage|disk|desktop|downloads|documents|pc|computer|system|ram|cpu|battery)\b",
     r"\b(open|launch|start|visit|go\s+to|check)\s+(a\s+|an\s+|my\s+|the\s+)?(local\s+)?(file|files|folder|folders|directory|app|application|program|notepad|calculator|calc|explorer|code|chrome|mspaint|paint|wt|taskmgr|website|site|url|page)\b",
     r"\b(write|create|save|update|make)\s+(a\s+|an\s+|my\s+)?(test\s+)?(note|notes|file|markdown|csv|json|script|memo|todo|checklist)\b",
-    r"\b(find_local_file|open_file_or_app|write_workspace_file|clipboard_tool|get_system_info|nex_browse_task|browser_action)\b",
+    r"\b(find_local_file|find_largest_files|open_file_or_app|write_workspace_file|clipboard_tool|get_system_info|nex_browse_task|browser_action)\b",
+    r"\b(largest\s+(?:files?|folders?|directories)|biggest\s+(?:files?|folders?)|filling\s+(?:up\s+)?(?:the\s+)?(?:disk|drive|storage)|fills\s+(?:the\s+)?storage)\b",
     # Web search / browsing / URLs
     r"\b(search\s+(the\s+)?web|web\s+search|google|browse|browser|website|url|look\s+up\s+online|search\s+online|find\s+online)\b",
     r"(?:https?://|www\.)\S+",
@@ -77,23 +96,67 @@ DEFAULT_FAST_SYSTEM_PROMPT = (
 )
 
 
-def is_simple_question(message: str) -> bool:
+def _extract_msg_role_and_content(m: Any) -> tuple[str, str]:
+    if isinstance(m, dict):
+        role = str(m.get("role", "user") or "user")
+        content = str(m.get("content", "") or "")
+    else:
+        role_obj = getattr(m, "role", "user")
+        role = getattr(role_obj, "value", str(role_obj))
+        content = str(getattr(m, "content", "") or "")
+    return role.lower(), content
+
+
+def _preceding_assistant_asked_or_proposed(
+    messages: Sequence[dict[str, Any] | Any] | None,
+) -> bool:
+    """Return True if the last assistant turn ended with a question or proposed tool action."""
+    if not messages:
+        return False
+    # Walk backwards to find the most recent assistant message before the current user turn
+    seen_user = False
+    for m in reversed(messages):
+        role, content = _extract_msg_role_and_content(m)
+        if not seen_user and role == "user":
+            seen_user = True
+            continue
+        if role == "assistant" and content.strip():
+            trimmed = content.strip()
+            if trimmed.endswith("?") or _PROPOSED_TOOL_ACTION_PATTERN.search(trimmed):
+                return True
+            return False
+    return False
+
+
+def is_simple_question(
+    message: str,
+    messages: Sequence[dict[str, Any] | Any] | None = None,
+) -> bool:
     """Check if a user's message is a short, simple question.
 
     Returns True if:
     - Message is non-empty and under 20 words
-    - Does not ask to open files, run code, search the web, or use terminal commands.
+    - Not a confirmation/continuation turn (yes, ok, proceed, go ahead, etc.)
+    - Does not ask to open files, analyze drives, run code, search the web, or use tools.
     """
     if not message or not isinstance(message, str):
         return False
 
     text = message.strip()
-    if _GREETING_PATTERN.match(text):
-        return True
+    if _CONFIRMATION_PATTERN.match(text):
+        return False
 
     words = text.split()
     if not words or len(words) >= 20:
         return False
+
+    if len(words) <= 6 and _preceding_assistant_asked_or_proposed(messages):
+        # Short ambiguous follow-up right after assistant question/proposal keeps tools active
+        if not _GREETING_PATTERN.match(text):
+            return False
+
+    if _GREETING_PATTERN.match(text):
+        return True
 
     for pattern in _COMPILED_COMPLEX:
         if pattern.search(text):
@@ -102,9 +165,12 @@ def is_simple_question(message: str) -> bool:
     return True
 
 
-def classify_route(message: str) -> str:
+def classify_route(
+    message: str,
+    messages: Sequence[dict[str, Any] | Any] | None = None,
+) -> str:
     """Classify a query into FAST_DIRECT or AGENTIC_DEEP."""
-    return FAST_DIRECT if is_simple_question(message) else AGENTIC_DEEP
+    return FAST_DIRECT if is_simple_question(message, messages=messages) else AGENTIC_DEEP
 
 
 def get_ollama_host(config: Any = None) -> str:

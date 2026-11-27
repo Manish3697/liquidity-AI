@@ -30,6 +30,7 @@ _DEFAULT_TOOLS = frozenset({"think", "calculator", "web_search"})
 _WINDOWS_OS_TOOLS = frozenset(
     {
         "find_local_file",
+        "find_largest_files",
         "open_file_or_app",
         "write_workspace_file",
         "clipboard_tool",

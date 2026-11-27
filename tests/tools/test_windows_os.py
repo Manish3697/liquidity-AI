@@ -15,6 +15,7 @@ from openjarvis.tools.windows_os import (
     OpenFileOrAppTool,
     WriteWorkspaceFileTool,
     clipboard_tool,
+    find_largest_files,
     find_local_file,
     get_system_info,
     open_file_or_app,
@@ -37,6 +38,7 @@ class TestRegistrationAndSpecs:
 
         for name in (
             "find_local_file",
+            "find_largest_files",
             "open_file_or_app",
             "write_workspace_file",
             "clipboard_tool",
@@ -59,6 +61,7 @@ class TestRegistrationAndSpecs:
         names = {t.spec.name for t in tools}
         assert {
             "find_local_file",
+            "find_largest_files",
             "open_file_or_app",
             "write_workspace_file",
             "clipboard_tool",
@@ -303,3 +306,34 @@ class TestGetSystemInfo:
         assert res.metadata["drives"], "Expected at least one local drive"
         # Should execute nearly instantaneously without blocking sleep
         assert res.metadata["elapsed_ms"] < 500.0
+
+
+class TestFindLargestFiles:
+    """Tests for fast os.scandir() find_largest_files analyzer."""
+
+    def test_finds_largest_subfolders_and_files_and_skips_system_dirs(self, tmp_path: Path):
+        dl = tmp_path / "Downloads"
+        ollama = tmp_path / ".ollama"
+        win_sys = tmp_path / "Windows"
+        dl.mkdir()
+        ollama.mkdir()
+        win_sys.mkdir()
+
+        big_zip = dl / "installer.zip"
+        big_zip.write_bytes(b"A" * 8000)
+        mid_model = ollama / "weights.bin"
+        mid_model.write_bytes(b"B" * 3000)
+        small_note = tmp_path / "readme.txt"
+        small_note.write_bytes(b"C" * 100)
+        # Should be skipped automatically
+        (win_sys / "huge_ignored.dll").write_bytes(b"X" * 50000)
+
+        res = find_largest_files(path=str(tmp_path), top_n=2)
+        assert res.success is True, res.content
+        assert res.metadata["elapsed_ms"] < 1000.0
+        top_file_paths = [m["path"] for m in res.metadata["largest_files"]]
+        assert str(big_zip) == top_file_paths[0]
+        assert str(mid_model) == top_file_paths[1]
+        assert all("Windows" not in p for p in top_file_paths)
+        sub_paths = [s["path"] for s in res.metadata["largest_subfolders"]]
+        assert sub_paths[0] == str(dl)

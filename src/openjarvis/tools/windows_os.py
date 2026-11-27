@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import heapq
 import logging
 import os
 import re
 import shutil
 import subprocess
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -810,6 +812,203 @@ def get_system_info() -> ToolResult:
     )
 
 
+_SKIP_ANALYZE_NAMES: frozenset[str] = frozenset(
+    {
+        "windows",
+        "winsxs",
+        "$recycle.bin",
+        "system volume information",
+        "windowsapps",
+        "recovery",
+        "config.msi",
+        "msocache",
+        "perflogs",
+        ".git",
+        "node_modules",
+        ".venv",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+    }
+)
+_SKIP_ANALYZE_SUBPATHS: frozenset[str] = frozenset(
+    {
+        os.path.normcase(r"C:\Windows"),
+        os.path.normcase(r"C:\ProgramData\Microsoft"),
+    }
+)
+DEFAULT_ANALYZE_PATH = r"C:\Users\itzma"
+
+
+def find_largest_files(
+    path: str = DEFAULT_ANALYZE_PATH,
+    top_n: int = 10,
+    *,
+    time_budget_s: float = 0.85,
+) -> ToolResult:
+    """Fast os.scandir() analyzer for largest top-level subfolders and largest individual files."""
+    t0 = time.perf_counter()
+    deadline = t0 + max(0.1, float(time_budget_s))
+
+    raw_path = (path or DEFAULT_ANALYZE_PATH).strip()
+    if re.fullmatch(r"[A-Za-z]:", raw_path):
+        # Convert bare drive like 'C:' to 'C:\' so os.scandir scans drive root, not cwd
+        raw_path = raw_path + "\\"
+
+    target_dir = Path(raw_path).expanduser()
+    if not target_dir.exists() or not target_dir.is_dir():
+        return ToolResult(
+            tool_name="find_largest_files",
+            content=f"Directory not found: {path!r}",
+            success=False,
+        )
+
+    try:
+        limit = max(1, min(int(top_n), 50))
+    except (TypeError, ValueError):
+        limit = 10
+
+    root_str = os.path.abspath(str(target_dir))
+    if re.fullmatch(r"[A-Za-z]:", root_str):
+        root_str = root_str + "\\"
+
+    sub_sizes: Dict[str, int] = {}
+    top_files: List[tuple[int, str]] = []
+    scanned_files = 0
+    truncated = False
+
+    try:
+        top_entries = sorted(os.scandir(root_str), key=lambda e: e.name.lower())
+    except OSError as exc:
+        return ToolResult(
+            tool_name="find_largest_files",
+            content=f"Cannot access directory {root_str}: {exc}",
+            success=False,
+        )
+
+    dir_queue_roots: List[str] = []
+    for entry in top_entries:
+        name_l = entry.name.lower()
+        path_l = os.path.normcase(entry.path)
+        try:
+            if (
+                name_l in _SKIP_ANALYZE_NAMES
+                or path_l in _SKIP_ANALYZE_SUBPATHS
+                or entry.is_symlink()
+            ):
+                continue
+            if entry.is_file(follow_symlinks=False):
+                sz = entry.stat(follow_symlinks=False).st_size
+                scanned_files += 1
+                sub_sizes["(root files)"] = sub_sizes.get("(root files)", 0) + sz
+                if len(top_files) < limit:
+                    heapq.heappush(top_files, (sz, entry.path))
+                elif sz > top_files[0][0]:
+                    heapq.heapreplace(top_files, (sz, entry.path))
+            elif entry.is_dir(follow_symlinks=False):
+                sub_sizes[entry.path] = 0
+                dir_queue_roots.append(entry.path)
+        except (PermissionError, OSError):
+            continue
+
+    # Fair round-robin BFS slices so one deep cache tree never starves Downloads/models
+    queues: Dict[str, deque[str]] = {d: deque([d]) for d in dir_queue_roots}
+    active = list(dir_queue_roots)
+
+    while active:
+        if time.perf_counter() >= deadline:
+            truncated = True
+            break
+        next_active: List[str] = []
+        for top_d in active:
+            if time.perf_counter() >= deadline:
+                truncated = True
+                break
+            q = queues[top_d]
+            dirs_this_round = 0
+            while q and dirs_this_round < 25:
+                cur = q.popleft()
+                dirs_this_round += 1
+                try:
+                    with os.scandir(cur) as it:
+                        for sub in it:
+                            sn_l = sub.name.lower()
+                            sp_l = os.path.normcase(sub.path)
+                            try:
+                                if (
+                                    sn_l in _SKIP_ANALYZE_NAMES
+                                    or sp_l in _SKIP_ANALYZE_SUBPATHS
+                                    or sub.is_symlink()
+                                ):
+                                    continue
+                                if sub.is_file(follow_symlinks=False):
+                                    sz = sub.stat(follow_symlinks=False).st_size
+                                    sub_sizes[top_d] += sz
+                                    scanned_files += 1
+                                    if len(top_files) < limit:
+                                        heapq.heappush(top_files, (sz, sub.path))
+                                    elif sz > top_files[0][0]:
+                                        heapq.heapreplace(top_files, (sz, sub.path))
+                                elif sub.is_dir(follow_symlinks=False):
+                                    q.append(sub.path)
+                            except (PermissionError, OSError):
+                                continue
+                except (PermissionError, OSError):
+                    continue
+                if dirs_this_round % 8 == 0 and time.perf_counter() >= deadline:
+                    truncated = True
+                    break
+            if q:
+                next_active.append(top_d)
+        active = next_active
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    sorted_subs = sorted(sub_sizes.items(), key=lambda x: x[1], reverse=True)[:limit]
+    sorted_files = sorted(top_files, key=lambda x: x[0], reverse=True)
+
+    lines = [
+        f"Disk Usage Breakdown for {root_str} ({scanned_files:,} files scanned in {elapsed_ms} ms"
+        + (", partial BFS cap" if truncated else "")
+        + "):",
+        "",
+        "Largest Top-Level Subfolders:",
+    ]
+    if sorted_subs:
+        for folder_path, sz in sorted_subs:
+            lines.append(f"- {folder_path}: {_format_size(sz)}")
+    else:
+        lines.append("- (no accessible subfolders)")
+
+    lines.append("")
+    lines.append(f"Top {len(sorted_files)} Largest Files:")
+    if sorted_files:
+        for sz, fpath in sorted_files:
+            mb_val = sz / (1024**2)
+            lines.append(f"- {fpath}: {_format_size(sz)} ({mb_val:,.1f} MB)")
+    else:
+        lines.append("- (no accessible files)")
+
+    return ToolResult(
+        tool_name="find_largest_files",
+        content="\n".join(lines),
+        success=True,
+        metadata={
+            "path": root_str,
+            "elapsed_ms": elapsed_ms,
+            "scanned_files": scanned_files,
+            "truncated": truncated,
+            "largest_subfolders": [
+                {"path": p, "size_bytes": s, "size_human": _format_size(s)}
+                for p, s in sorted_subs
+            ],
+            "largest_files": [
+                {"path": p, "size_bytes": s, "size_human": _format_size(s)}
+                for s, p in sorted_files
+            ],
+        },
+    )
+
+
 @ToolRegistry.register("find_local_file")
 class FindLocalFileTool(BaseTool):
     """Search user folders (Desktop, Documents, Downloads) for files or folders."""
@@ -947,13 +1146,44 @@ class GetSystemInfoTool(BaseTool):
         return get_system_info()
 
 
+@ToolRegistry.register("find_largest_files")
+class FindLargestFilesTool(BaseTool):
+    """Fast analyzer for largest subfolders and largest files on a drive or folder."""
+
+    tool_id = "find_largest_files"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name="find_largest_files",
+            description="Quickly find largest subfolders and top largest files in C:\\Users\\itzma or C:\\ (<1s).",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Directory or drive root (default C:\\Users\\itzma)."},
+                    "top_n": {"type": "integer", "description": "Number of largest entries (default 10)."},
+                },
+            },
+            category="filesystem",
+            required_capabilities=["file:read"],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        return find_largest_files(
+            path=params.get("path", DEFAULT_ANALYZE_PATH),
+            top_n=params.get("top_n", 10),
+        )
+
+
 __all__ = [
     "ClipboardTool",
+    "FindLargestFilesTool",
     "FindLocalFileTool",
     "GetSystemInfoTool",
     "OpenFileOrAppTool",
     "WriteWorkspaceFileTool",
     "clipboard_tool",
+    "find_largest_files",
     "find_local_file",
     "get_system_info",
     "open_file_or_app",

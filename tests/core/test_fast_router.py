@@ -92,9 +92,50 @@ def test_is_simple_question_rejects_complex_queries():
         "open website https://python.org",
         "check www.example.com in chrome",
         "browse github.com",
+        "what is the major file name that fills the storage in c drive?",
+        "yes",
+        "yeah",
+        "yep",
+        "ok",
+        "okay",
+        "proceed",
+        "continue",
+        "go ahead",
+        "do it",
+        "sure",
+        "confirm",
     ):
         assert is_simple_question(deep_prompt) is False, deep_prompt
         assert classify_route(deep_prompt) == AGENTIC_DEEP, deep_prompt
+
+
+def test_confirmation_and_short_followup_with_assistant_context():
+    history_with_question = [
+        {"role": "user", "content": "Check my C drive"},
+        {
+            "role": "assistant",
+            "content": "Drive C has 40 GB free. Would you like me to scan for the largest files?",
+        },
+        {"role": "user", "content": "yes"},
+    ]
+    assert is_simple_question("yes", messages=history_with_question) is False
+    assert classify_route("yes", messages=history_with_question) == AGENTIC_DEEP
+
+    short_followup = [
+        {"role": "user", "content": "Check my storage"},
+        {
+            "role": "assistant",
+            "content": "Should I scan your Downloads or entire C drive?",
+        },
+        {"role": "user", "content": "Downloads folder"},
+    ]
+    assert is_simple_question("Downloads folder", messages=short_followup) is False
+    assert classify_route("Downloads folder", messages=short_followup) == AGENTIC_DEEP
+
+    # Greeting on a fresh/normal turn stays FAST_DIRECT
+    fresh_greeting = [{"role": "user", "content": "Hi there?"}]
+    assert is_simple_question("Hi there?", messages=fresh_greeting) is True
+    assert classify_route("Hi there?", messages=fresh_greeting) == FAST_DIRECT
 
 
 def test_format_messages_for_ollama():
