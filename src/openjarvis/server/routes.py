@@ -877,13 +877,71 @@ async def _handle_fast_stream(
     )
 
 
+_MAX_AGENT_HISTORY_MESSAGES = 6
+_MAX_AGENT_HISTORY_CHARS = 4500
+
+
+def _trim_conversation_history(
+    messages: list,
+    *,
+    max_messages: int = _MAX_AGENT_HISTORY_MESSAGES,
+    max_chars: int = _MAX_AGENT_HISTORY_CHARS,
+) -> list:
+    """Keep leading system messages plus the most recent history within char budget.
+
+    Always preserves the latest message (typically the current user prompt) and
+    caps kept non-system history to *max_messages* turns and *max_chars* chars so
+    local num_ctx=4096 inference never overflows VRAM on long threads.
+    """
+    if not messages:
+        return []
+
+    system_msgs = [
+        m
+        for m in messages[:-1]
+        if str(getattr(m, "role", "")).lower() in ("system", "role.system")
+    ]
+    non_system = [
+        m
+        for m in messages
+        if str(getattr(m, "role", "")).lower() not in ("system", "role.system")
+    ]
+    if not non_system:
+        return list(messages)
+
+    recent_candidates = non_system[-max(1, int(max_messages)) :]
+    latest = recent_candidates[-1]
+    latest_text = getattr(latest, "content", None) or ""
+    budget_left = max(0, int(max_chars) - len(latest_text))
+
+    kept_prior = []
+    for msg in reversed(recent_candidates[:-1]):
+        msg_text = getattr(msg, "content", None) or ""
+        msg_len = len(msg_text)
+        if msg_len <= budget_left:
+            kept_prior.append(msg)
+            budget_left -= msg_len
+        elif budget_left >= 200 and hasattr(msg, "model_copy"):
+            # Trim oversized older reply to fit remaining character headroom cleanly
+            truncated = msg_text[: budget_left - 3] + "..."
+            kept_prior.append(msg.model_copy(update={"content": truncated}))
+            budget_left = 0
+        elif budget_left >= 200 and isinstance(msg, dict):
+            truncated = msg_text[: budget_left - 3] + "..."
+            kept_prior.append({**msg, "content": truncated})
+            budget_left = 0
+        else:
+            break
+
+    kept_prior.reverse()
+    return [*system_msgs, *kept_prior, latest]
+
+
 def _should_recover_browser_refusal(input_text: str, result: Any) -> bool:
-    """Detect false website-opening refusals when no browser tool ran."""
+    """Detect false website-opening refusals or empty web replies when no browser tool ran."""
     if not input_text or not isinstance(input_text, str):
         return False
     reply = (getattr(result, "content", "") or "").strip()
-    if not reply:
-        return False
 
     browser_tools_used = {
         getattr(tr, "tool_name", "")
@@ -903,6 +961,10 @@ def _should_recover_browser_refusal(input_text: str, result: Any) -> bool:
     )
     if not looks_like_web_prompt:
         return False
+
+    if not reply:
+        # Empty reply on a web prompt (e.g. context saturation / silent fail) recovers too
+        return True
 
     refusal_pat = re.compile(
         r"(cannot\s+(?:directly\s+)?(?:open|access|browse|read|visit)\s+(?:external\s+|public\s+)?(?:websites?|web\s*pages?|urls?|sites?|the\s+web)"
@@ -940,7 +1002,7 @@ def _recover_from_browser_refusal(agent: Any, model: str, input_text: str, resul
             role=Role.USER,
             content=(
                 f"User Request: {input_text}\n\n"
-                f"Live Extracted Webpage Content:\n{browse_res.content}"
+                f"Live Extracted Webpage Content:\n{browse_res.content[:4200]}"
             ),
         ),
     ]
@@ -992,10 +1054,14 @@ def _handle_agent(
     """
     from openjarvis.agents._stubs import AgentContext
 
+    # Trim older conversation history before building AgentContext so input_tokens
+    # stay well below num_ctx=4096 even in long multi-turn UI threads.
+    trimmed_messages = _trim_conversation_history(list(req.messages or []))
+
     # Build context from prior messages
     ctx = AgentContext()
-    if len(req.messages) > 1:
-        prior = _to_messages(req.messages[:-1])
+    if len(trimmed_messages) > 1:
+        prior = _to_messages(trimmed_messages[:-1])
         for m in prior:
             ctx.conversation.add(m)
 
@@ -1023,7 +1089,7 @@ def _handle_agent(
             ctx.conversation.add(Message(role=Role.SYSTEM, content=ps_reminder))
 
     # Last message is the input
-    input_text = req.messages[-1].content if req.messages else ""
+    input_text = trimmed_messages[-1].content if trimmed_messages else ""
 
     # Override agent model for this request if the caller specified one.
     # Locked for the full override-run-restore cycle (#759): only the
@@ -1150,6 +1216,20 @@ async def _handle_agent_stream(
             return
 
         content = _response_content(response)
+        if query_text:
+            from types import SimpleNamespace as _SimpleNamespace
+
+            probe = _SimpleNamespace(content=content, tool_results=[])
+            if _should_recover_browser_refusal(query_text, probe):
+                recovered = await asyncio.to_thread(
+                    _recover_from_browser_refusal,
+                    agent,
+                    model,
+                    query_text,
+                    probe,
+                )
+                content = (getattr(recovered, "content", "") or "").strip() or content
+
         if content:
             content_chunk = ChatCompletionChunk(
                 id=chunk_id,

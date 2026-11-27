@@ -2147,3 +2147,71 @@ class TestConfiguredModelOrdering:
         returned = [m["id"] for m in resp.json()["data"]]
         assert "not-installed" not in returned
         assert returned == self._MODELS
+
+
+class TestContextTrimAndStreamingRefusalRecovery:
+    """Verify sliding conversation history trim and streaming SSE refusal recovery."""
+
+    def test_trim_conversation_history_keeps_recent_6_under_budget(self):
+        from openjarvis.server.models import ChatMessage
+        from openjarvis.server.routes import _trim_conversation_history
+
+        messages = [
+            ChatMessage(role="system", content="You are Liquidity AI."),
+        ]
+        # 12 prior turns (24 messages) of ~500 chars each (~12,000 chars total)
+        for i in range(12):
+            messages.append(ChatMessage(role="user", content=f"Old question {i}: " + ("q" * 200)))
+            messages.append(ChatMessage(role="assistant", content=f"Old reply {i}: " + ("a" * 800)))
+        latest_prompt = "open coinglass website and say what is the latest ETH data there visible"
+        messages.append(ChatMessage(role="user", content=latest_prompt))
+
+        trimmed = _trim_conversation_history(messages)
+        non_system = [m for m in trimmed if m.role != "system"]
+        total_non_sys_chars = sum(len(m.content or "") for m in non_system)
+
+        assert trimmed[0].role == "system"
+        assert len(non_system) <= 6
+        assert total_non_sys_chars <= 4500
+        assert trimmed[-1].content == latest_prompt
+
+    def test_streaming_refusal_recovery_emits_sse_content_chunks(self, monkeypatch):
+        from openjarvis.core.types import ToolResult
+        from openjarvis.tools import nex_browser_agent
+
+        monkeypatch.setattr(
+            nex_browser_agent,
+            "nex_browse_task",
+            lambda task: ToolResult(
+                tool_name="nex_browse_task",
+                content="ETH Ethereum Price $1,730.50 (+1.62%)",
+                success=True,
+            ),
+        )
+
+        engine = _make_engine(models=["qwen3:8b"])
+        engine.engine_id = "ollama"
+        engine.generate.return_value = {
+            "content": "ETH is currently $1,730.50 (+1.62%) on CoinGlass."
+        }
+        # Agent initially returns empty content (like num_ctx exhaustion) without tool use
+        agent = _make_agent(content="")
+        agent._engine = engine
+        app = create_app(engine, "qwen3:8b", agent=agent, config=_test_config())
+
+        resp = TestClient(app).post(
+            "/v1/chat/completions",
+            json={
+                "model": "qwen3:8b",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "open coinglass website and say what is the latest ETH data there visible",
+                    }
+                ],
+                "stream": True,
+            },
+        )
+        assert resp.status_code == 200
+        assert "1,730.50" in resp.text
+        assert "data: [DONE]" in resp.text
