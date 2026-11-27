@@ -693,26 +693,13 @@ class FindLocalFileTool(BaseTool):
     def spec(self) -> ToolSpec:
         return ToolSpec(
             name="find_local_file",
-            description=(
-                "Search Desktop, Documents, and Downloads for local files or folders "
-                "matching a query string (skipping heavy build/VCS folders like .git, "
-                "node_modules, .venv, __pycache__) and return full paths with sizes."
-            ),
+            description="Find matching files/folders in Desktop, Documents, or Downloads with sizes.",
             parameters={
                 "type": "object",
                 "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": "Filename, partial name, or folder keyword to search for.",
-                    },
-                    "extension": {
-                        "type": "string",
-                        "description": "Optional file extension filter (e.g. 'py', '.md', '.pdf').",
-                    },
-                    "max_results": {
-                        "type": "integer",
-                        "description": "Maximum number of matches to return (default 15, max 100).",
-                    },
+                    "query": {"type": "string", "description": "Filename or folder keyword."},
+                    "extension": {"type": "string", "description": "Optional extension, e.g. 'py'."},
+                    "max_results": {"type": "integer", "description": "Max hits (default 15)."},
                 },
                 "required": ["query"],
             },
@@ -738,21 +725,11 @@ class OpenFileOrAppTool(BaseTool):
     def spec(self) -> ToolSpec:
         return ToolSpec(
             name="open_file_or_app",
-            description=(
-                "Safely open an existing local file or folder via Windows Shell, or "
-                "launch an allowlisted Windows application (notepad, calc, explorer, "
-                "code, mspaint, wt, chrome, taskmgr)."
-            ),
+            description="Open a local file/folder or launch notepad, calc, explorer, code, mspaint, wt, chrome, taskmgr.",
             parameters={
                 "type": "object",
                 "properties": {
-                    "target": {
-                        "type": "string",
-                        "description": (
-                            "Full path to an existing file/folder OR an allowlisted app name "
-                            "(notepad, calc, explorer, code, mspaint, wt, chrome, taskmgr)."
-                        ),
-                    },
+                    "target": {"type": "string", "description": "Existing file/folder path or allowlisted app name."},
                 },
                 "required": ["target"],
             },
@@ -774,29 +751,13 @@ class WriteWorkspaceFileTool(BaseTool):
     def spec(self) -> ToolSpec:
         return ToolSpec(
             name="write_workspace_file",
-            description=(
-                "Safely create or update .md, .txt, .csv, .json, or .py files inside "
-                "~/LiquidityWorkspace (folder='workspace', default) or Desktop "
-                "(folder='desktop'). Blocks any path traversal outside those folders."
-            ),
+            description="Create/update .md, .txt, .csv, .json, or .py inside ~/LiquidityWorkspace or Desktop.",
             parameters={
                 "type": "object",
                 "properties": {
-                    "filename": {
-                        "type": "string",
-                        "description": (
-                            "Relative filename (e.g. 'notes.md' or 'reports/summary.csv') "
-                            "ending in .md, .txt, .csv, .json, or .py."
-                        ),
-                    },
-                    "content": {
-                        "type": "string",
-                        "description": "Text content to write to the file.",
-                    },
-                    "folder": {
-                        "type": "string",
-                        "description": "Target directory: 'workspace' (default) or 'desktop'.",
-                    },
+                    "filename": {"type": "string", "description": "Relative filename ending in .md, .txt, .csv, .json, or .py."},
+                    "content": {"type": "string", "description": "File text content."},
+                    "folder": {"type": "string", "description": "'workspace' (default) or 'desktop'."},
                 },
                 "required": ["filename", "content"],
             },
@@ -822,21 +783,12 @@ class ClipboardTool(BaseTool):
     def spec(self) -> ToolSpec:
         return ToolSpec(
             name="clipboard_tool",
-            description=(
-                "Read the current Windows clipboard text (action='read') or copy text "
-                "to the Windows clipboard (action='write')."
-            ),
+            description="Read ('read') or copy text ('write') on the Windows clipboard.",
             parameters={
                 "type": "object",
                 "properties": {
-                    "action": {
-                        "type": "string",
-                        "description": "Clipboard operation: 'read' (default) or 'write'.",
-                    },
-                    "text": {
-                        "type": "string",
-                        "description": "Text to copy to the clipboard when action='write'.",
-                    },
+                    "action": {"type": "string", "description": "'read' (default) or 'write'."},
+                    "text": {"type": "string", "description": "Text to copy when action='write'."},
                 },
             },
             category="system",

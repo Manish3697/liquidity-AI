@@ -13,11 +13,36 @@ from openjarvis.core.fast_router import (
 
 
 def test_is_simple_question_short_queries():
+    assert is_simple_question("Hi there?") is True
+    assert is_simple_question("explain newton's 1st law") is True
     assert is_simple_question("What is 2+2?") is True
     assert is_simple_question("Who are you?") is True
     assert is_simple_question("Explain photosynthesis in one sentence.") is True
     assert is_simple_question("Hello there!") is True
+    assert is_simple_question("hi") is True
+    assert is_simple_question("hey!") is True
     assert is_simple_question("What is the capital of France?") is True
+    assert classify_route("Hi there?") == FAST_DIRECT
+    assert classify_route("explain newton's 1st law") == FAST_DIRECT
+
+
+def test_resolve_target_engine_unwraps_instrumented_multi_engine():
+    from unittest.mock import MagicMock
+
+    from openjarvis.core.events import EventBus
+    from openjarvis.engine.multi import MultiEngine
+    from openjarvis.engine.ollama import OllamaEngine
+    from openjarvis.server.routes import _resolve_target_engine
+    from openjarvis.telemetry.instrumented_engine import InstrumentedEngine
+
+    ollama = OllamaEngine.__new__(OllamaEngine)
+    ollama.list_models = lambda: ["qwen3:8b", "qwen3.5:2b"]
+    wrapped = InstrumentedEngine(ollama, EventBus(record_history=False))
+    multi = MultiEngine([("ollama", wrapped), ("other", MagicMock())])
+
+    resolved = _resolve_target_engine(multi, "qwen3:8b")
+    assert resolved is ollama
+    assert type(resolved).__module__ == "openjarvis.engine.ollama"
 
 
 def test_is_simple_question_rejects_complex_queries():

@@ -19,8 +19,17 @@ logger = logging.getLogger("openjarvis.fast_router")
 
 FAST_MODEL = "qwen3:8b"
 DEFAULT_OLLAMA_HOST = "http://localhost:11434"
+DEFAULT_NUM_CTX = 4096
 FAST_DIRECT = "FAST_DIRECT"
 AGENTIC_DEEP = "AGENTIC_DEEP"
+
+_GREETING_PATTERN = re.compile(
+    r"^\s*(hi|hello|hey|yo|sup|howdy|greetings|"
+    r"good\s+(?:morning|afternoon|evening|night))"
+    r"(?:\s+(?:there|all|everyone|team|buddy|friend|liquidity(?:\s+ai)?))*"
+    r"(?:\s+how\s+are\s+you)?[!.?,\s]*$",
+    re.IGNORECASE,
+)
 
 # Patterns indicating tool usage, file operations, code execution, web search, or shell commands
 _COMPLEX_PATTERNS = [
@@ -75,6 +84,9 @@ def is_simple_question(message: str) -> bool:
         return False
 
     text = message.strip()
+    if _GREETING_PATTERN.match(text):
+        return True
+
     words = text.split()
     if not words or len(words) >= 20:
         return False
@@ -148,6 +160,7 @@ async def stream_fast_reply(
         "options": {
             "temperature": temperature,
             "num_predict": max_tokens,
+            "num_ctx": DEFAULT_NUM_CTX,
         },
     }
 

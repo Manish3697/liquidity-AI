@@ -155,6 +155,29 @@ def _ensure_identity_prompt(messages: list[Message], app_config) -> list[Message
     return [combined_system, *non_system_messages]
 
 
+def _resolve_target_engine(engine: Any, model: str) -> Any:
+    """Unwrap MultiEngine / telemetry / guardrail wrappers to the leaf engine."""
+    target = engine
+    for _ in range(10):
+        if target is None:
+            return None
+        if type(target).__module__ == "openjarvis.engine.ollama":
+            return target
+        if hasattr(target, "_engine_for") and type(target).__module__ == "openjarvis.engine.multi":
+            try:
+                target = target._engine_for(model)
+                continue
+            except Exception:
+                return None
+        inst_dict = getattr(target, "__dict__", {})
+        inner = inst_dict.get("_inner") or inst_dict.get("_engine")
+        if inner is not None and inner is not target:
+            target = inner
+            continue
+        break
+    return target
+
+
 @router.post("/v1/chat/completions")
 async def chat_completions(request_body: ChatCompletionRequest, request: Request):
     """Handle chat completion requests (streaming and non-streaming)."""
@@ -284,12 +307,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
     )
 
     ollama_host = get_ollama_host(config)
-    _target_engine = engine
-    if _target_engine is not None and hasattr(_target_engine, "_engine_for"):
-        try:
-            _target_engine = _target_engine._engine_for(model)
-        except Exception:
-            _target_engine = None
+    _target_engine = _resolve_target_engine(engine, model)
     _is_real_engine = (
         _target_engine is not None
         and type(_target_engine).__module__ == "openjarvis.engine.ollama"
