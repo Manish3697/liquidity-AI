@@ -2,8 +2,11 @@
 
 import pytest
 from openjarvis.core.fast_router import (
+    AGENTIC_DEEP,
+    FAST_DIRECT,
     FAST_MODEL,
     _format_messages_for_ollama,
+    classify_route,
     get_ollama_host,
     is_simple_question,
 )
@@ -42,6 +45,23 @@ def test_is_simple_question_rejects_complex_queries():
 
     # Multi-step workflows
     assert is_simple_question("plan and execute step by step") is False
+
+    # Phase 3A: Windows OS tools -> route to AGENTIC_DEEP
+    assert classify_route("What is 15 * 4?") == FAST_DIRECT
+    for deep_prompt in (
+        "Read my clipboard",
+        "Copy hello to clipboard",
+        "Write a test note in workspace",
+        "Open notepad",
+        "Launch calculator",
+        "Open file explorer",
+        "Find pyproject.toml on my computer",
+        "Open local file summary.md",
+        "Launch vscode",
+        "Open ~/LiquidityWorkspace",
+    ):
+        assert is_simple_question(deep_prompt) is False, deep_prompt
+        assert classify_route(deep_prompt) == AGENTIC_DEEP, deep_prompt
 
 
 def test_format_messages_for_ollama():

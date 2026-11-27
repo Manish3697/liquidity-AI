@@ -27,6 +27,14 @@ from openjarvis.intelligence import (
 logger = logging.getLogger(__name__)
 
 _DEFAULT_TOOLS = frozenset({"think", "calculator", "web_search"})
+_WINDOWS_OS_TOOLS = frozenset(
+    {
+        "find_local_file",
+        "open_file_or_app",
+        "write_workspace_file",
+        "clipboard_tool",
+    }
+)
 
 
 def _resolve_server_cors_origins(configured: object) -> list[str]:
@@ -100,6 +108,8 @@ def _build_serve_tools(
     from openjarvis.tools._stubs import BaseTool
 
     allowed, tools_configured = _resolve_allowed_tools(config)
+    if os.name == "nt":
+        allowed = allowed | _WINDOWS_OS_TOOLS
 
     tools = []
     for name in ToolRegistry.keys():

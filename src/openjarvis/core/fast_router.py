@@ -19,6 +19,8 @@ logger = logging.getLogger("openjarvis.fast_router")
 
 FAST_MODEL = "qwen3:8b"
 DEFAULT_OLLAMA_HOST = "http://localhost:11434"
+FAST_DIRECT = "FAST_DIRECT"
+AGENTIC_DEEP = "AGENTIC_DEEP"
 
 # Patterns indicating tool usage, file operations, code execution, web search, or shell commands
 _COMPLEX_PATTERNS = [
@@ -27,6 +29,15 @@ _COMPLEX_PATTERNS = [
     r"\b(files?\s+in|contents?\s+of|list\s+files?|list\s+dir)\b",
     r"\.(py|txt|json|md|csv|log|yaml|yml|toml|js|ts|tsx|jsx|html|css|sh|bat|ps1|rs|c|cpp|h)\b",
     r"(\\|/)[a-zA-Z0-9_\-\.]+",
+    r"[A-Za-z]:\\",
+    r"~/",
+    # Windows OS tools: clipboard, workspace, local files/apps
+    r"\b(clipboard|liquidityworkspace|workspace|desktop|downloads|documents)\b",
+    r"\b(notepad|calculator|calc|explorer|file\s+explorer|mspaint|paint|windows\s+terminal|taskmgr|task\s+manager|vscode|vs\s*code|chrome)\b",
+    r"\b(find|locate|search\s+for)\s+(a\s+|an\s+|my\s+|the\s+)?(local\s+)?(file|files|folder|folders|directory|document|note|notes|app|application|program)\b",
+    r"\b(open|launch|start)\s+(a\s+|an\s+|my\s+|the\s+)?(local\s+)?(file|files|folder|folders|directory|app|application|program|notepad|calculator|calc|explorer|code|chrome|mspaint|paint|wt|taskmgr)\b",
+    r"\b(write|create|save|update|make)\s+(a\s+|an\s+|my\s+)?(test\s+)?(note|notes|file|markdown|csv|json|script|memo|todo|checklist)\b",
+    r"\b(find_local_file|open_file_or_app|write_workspace_file|clipboard_tool)\b",
     # Code execution / interpreter
     r"\b(run|execute|eval|evaluate|debug|test)\s+(the\s+)?(code|script|program|python|command)\b",
     r"\b(code_interpreter|python\s+script|execute\s+this|run\s+this)\b",
@@ -73,6 +84,11 @@ def is_simple_question(message: str) -> bool:
             return False
 
     return True
+
+
+def classify_route(message: str) -> str:
+    """Classify a query into FAST_DIRECT or AGENTIC_DEEP."""
+    return FAST_DIRECT if is_simple_question(message) else AGENTIC_DEEP
 
 
 def get_ollama_host(config: Any = None) -> str:
@@ -196,7 +212,10 @@ async def generate_fast_reply(
 
 
 __all__ = [
+    "AGENTIC_DEEP",
+    "FAST_DIRECT",
     "FAST_MODEL",
+    "classify_route",
     "is_simple_question",
     "get_ollama_host",
     "stream_fast_reply",
