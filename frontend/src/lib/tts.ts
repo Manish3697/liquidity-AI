@@ -191,7 +191,7 @@ function enqueueSentence(text: string, currentToken: number): void {
   const blobPromise = synthesizeSpeech(
     clean,
     profile === 'personal_female'
-      ? { signal: ac.signal, voiceProfile: profile }
+      ? { signal: ac.signal, voiceProfile: profile, spokenLanguage: 'ta' }
       : { signal: ac.signal },
   ).catch((err) => {
     if (err instanceof DOMException && err.name === 'AbortError') return null;
@@ -362,7 +362,7 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
       const blob = await synthesizeSpeech(
         trimmed,
         profile === 'personal_female'
-          ? { signal: ac.signal, voiceProfile: profile }
+          ? { signal: ac.signal, voiceProfile: profile, spokenLanguage: 'ta' }
           : { signal: ac.signal },
       );
       if (mine !== token) return;

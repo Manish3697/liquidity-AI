@@ -414,7 +414,13 @@ export interface TtsHealth {
 
 export async function synthesizeSpeech(
   text: string,
-  opts: { voiceId?: string; voiceProfile?: 'default' | 'personal_female'; speed?: number; signal?: AbortSignal } = {},
+  opts: {
+    voiceId?: string;
+    voiceProfile?: 'default' | 'personal_female';
+    spokenLanguage?: 'en' | 'ta';
+    speed?: number;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<Blob> {
   const payload = {
     input: text,
@@ -422,6 +428,7 @@ export async function synthesizeSpeech(
     voice: opts.voiceId || 'af_heart',
     voice_id: opts.voiceId,
     ...(opts.voiceProfile ? { voice_profile: opts.voiceProfile } : {}),
+    ...(opts.spokenLanguage ? { spoken_language: opts.spokenLanguage } : {}),
     speed: opts.speed ?? 1.0,
   };
   let res = await apiFetch(`/v1/audio/speech`, {
@@ -448,7 +455,13 @@ export async function synthesizeSpeech(
     }
     throw new Error(detail || `Speech synthesis failed: ${res.status}`);
   }
-  return res.blob();
+  const contentType = res.headers?.get?.('content-type')?.split(';')[0]?.trim();
+  const blob = await res.blob();
+  if (contentType && blob.type !== contentType && typeof blob.arrayBuffer === 'function') {
+    const buf = await blob.arrayBuffer();
+    return new Blob([buf], { type: contentType });
+  }
+  return blob;
 }
 
 export async function fetchTtsHealth(): Promise<TtsHealth> {

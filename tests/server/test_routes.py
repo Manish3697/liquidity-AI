@@ -2291,29 +2291,60 @@ class TestContextTrimAndStreamingRefusalRecovery:
         assert resp.status_code == 200
         assert agent.run.call_count == 0
         assert captured["think"] is False
-        assert "பேச்சுத் தமிழ்" in (captured["system_prompt"] or "")
+        # Verify English-only companion instruction in prompt
+        assert "ALWAYS respond in warm, natural, caring conversational English ONLY" in (captured["system_prompt"] or "") or "conversational English ONLY" in (captured["system_prompt"] or "")
         assert "வணக்கம்" in resp.json()["choices"][0]["message"]["content"]
 
-        # Verify PallaviNeural for Tamil vs NeerjaNeural for English
-        v_ta, _, _ = offline_audio._select_personal_female_edge_voice("எப்படி இருக்கீங்க?")
-        v_en, _, _ = offline_audio._select_personal_female_edge_voice("How was your day?")
-        assert v_ta == "ta-IN-PallaviNeural"
-        assert v_en == "en-IN-NeerjaNeural"
+        # Verify PallaviNeural (-4%, +3Hz) for Tamil vs NeerjaNeural (-3%, +2Hz) for English
+        v_ta, r_ta, p_ta = offline_audio._select_personal_female_edge_voice("எப்படி இருக்கீங்க?")
+        v_en, r_en, p_en = offline_audio._select_personal_female_edge_voice("How was your day?")
+        assert (v_ta, r_ta, p_ta) == ("ta-IN-PallaviNeural", "-4%", "+3Hz")
+        assert (v_en, r_en, p_en) == ("en-IN-NeerjaNeural", "-3%", "+2Hz")
 
-        # Verify /v1/audio/speech forwards voice_profile='personal_female'
-        called_profiles = []
+        # Verify /v1/audio/speech returns clean audio/mpeg when Edge-TTS personal_female runs
+        called_args = []
         monkeypatch.setattr(
             offline_audio,
-            "synthesize_speech_offline",
-            lambda text, voice="af_heart", speed=1.0, voice_profile="default": (
-                called_profiles.append(voice_profile) or b"RIFFfakewav"
+            "synthesize_speech_offline_with_mime",
+            lambda text, voice="af_heart", speed=1.0, voice_profile="default", spoken_language="en": (
+                called_args.append((voice_profile, spoken_language)) or (b"ID3fakemp3", "audio/mpeg")
             ),
         )
         audio_app = FastAPI()
         audio_app.include_router(offline_audio.router)
         speech_resp = TestClient(audio_app).post(
             "/v1/audio/speech",
-            json={"input": "வணக்கம்", "voice_profile": "personal_female"},
+            json={"input": "I am always here for you.", "voice_profile": "personal_female", "spoken_language": "ta"},
         )
         assert speech_resp.status_code == 200
-        assert called_profiles == ["personal_female"]
+        assert speech_resp.headers["content-type"].startswith("audio/mpeg")
+        assert called_args == [("personal_female", "ta")]
+
+        # Verify Tamil text never routes into robotic Windows pyttsx3 SAPI5 when Edge-TTS fails offline
+        sapi_calls = []
+        mms_calls = []
+        monkeypatch.setattr(offline_audio, "_translate_english_to_tamil", lambda t: "கவலைப்படாதீங்க, நான் இருக்கேன்.")
+        async def _fail_edge(_text):
+            raise RuntimeError("offline")
+        monkeypatch.setattr(offline_audio, "_synthesize_edge_tts_mp3_async", _fail_edge)
+        monkeypatch.setattr(offline_audio, "synthesize_tamil_offline_mms", lambda t: (mms_calls.append(t) or b"RIFFmms"))
+        monkeypatch.setattr(offline_audio, "synthesize_speech_pyttsx3", lambda t, **kw: (sapi_calls.append(t) or b"RIFFsapi"))
+        audio_bytes, mime = offline_audio.synthesize_speech_personal_female_with_mime(
+            "Don't worry, I am here for you.",
+            spoken_language="ta",
+        )
+        assert mime == "audio/wav"
+        assert audio_bytes == b"RIFFmms"
+        assert mms_calls == ["கவலைப்படாதீங்க, நான் இருக்கேன்."]
+        assert sapi_calls == []
+
+        # Verify Personal / Tamil STT routes to large-v3-turbo CPU instead of small CUDA
+        called_loaders = []
+        class _FakeTurbo:
+            def transcribe(self, path, **kw):
+                return [], None
+        monkeypatch.setattr(offline_audio, "get_tamil_whisper_model", lambda: (called_loaders.append("turbo") or _FakeTurbo()))
+        monkeypatch.setattr(offline_audio, "get_whisper_model", lambda: (called_loaders.append("small") or _FakeTurbo()))
+        monkeypatch.setattr(offline_audio, "_normalize_wav_amplitude", lambda p: (p, False))
+        offline_audio.transcribe_audio_file("dummy.wav", language="ta", mode="personal")
+        assert called_loaders == ["turbo"]

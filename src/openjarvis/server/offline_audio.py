@@ -31,6 +31,9 @@ router = APIRouter(prefix="/v1/audio", tags=["audio"])
 
 _whisper_lock = threading.Lock()
 _whisper_model = None
+_tamil_whisper_lock = threading.Lock()
+_tamil_whisper_model = None
+_TAMIL_STT_MODEL_NAME = "Systran/faster-whisper-large-v3-turbo"
 
 _WHISPER_INITIAL_PROMPT = (
     "Liquidity AI, Python, engineering, code, terminal, Chrome, files, Windows PowerShell"
@@ -354,6 +357,28 @@ def get_whisper_model():
     return _whisper_model
 
 
+def get_tamil_whisper_model():
+    """Lazy-load Systran/faster-whisper-large-v3-turbo on CPU (int8, 8 threads, 0 VRAM)."""
+    global _tamil_whisper_model
+    if _tamil_whisper_model is None:
+        with _tamil_whisper_lock:
+            if _tamil_whisper_model is None:
+                from faster_whisper import WhisperModel
+
+                logger.info(
+                    "Loading %s on CPU (int8, 8 threads, 0 MB VRAM) for Tamil/Tanglish...",
+                    _TAMIL_STT_MODEL_NAME,
+                )
+                _tamil_whisper_model = WhisperModel(
+                    _TAMIL_STT_MODEL_NAME,
+                    device="cpu",
+                    compute_type="int8",
+                    cpu_threads=8,
+                )
+                logger.info("%s ready on CPU (int8).", _TAMIL_STT_MODEL_NAME)
+    return _tamil_whisper_model
+
+
 def _normalize_wav_amplitude(file_path: str) -> tuple[str, bool]:
     """Normalize quiet PCM WAV peak amplitude to ~-3 dBFS on CPU; returns (path, is_temp)."""
     import array
@@ -403,22 +428,24 @@ def transcribe_audio_file(
     *,
     mode: str = "work",
 ) -> str:
-    """Transcribe an audio file using multilingual Faster-Whisper small (EN / TA / Tanglish)."""
+    """Transcribe audio cleanly: large-v3-turbo CPU for Tamil/Personal, CUDA small for Work."""
     global _stt_fallback_reason, _last_stt_latency_ms
     import time
 
     started = time.perf_counter()
-    model = get_whisper_model()
     norm_lang = (language or "").strip().lower()
     is_personal = (mode or "").strip().lower() == "personal"
+    use_tamil_turbo = is_personal or norm_lang == "ta"
+
+    model = get_tamil_whisper_model() if use_tamil_turbo else get_whisper_model()
     resolved_lang = None if norm_lang in ("", "auto", "detect") else norm_lang
-    prompt_hint = _TAMIL_INITIAL_PROMPT if (is_personal or resolved_lang == "ta") else _WHISPER_INITIAL_PROMPT
+    prompt_hint = _TAMIL_INITIAL_PROMPT if use_tamil_turbo else _WHISPER_INITIAL_PROMPT
     kwargs = {
         "language": resolved_lang,
         "beam_size": 5,
         "vad_filter": True,
         "initial_prompt": prompt_hint,
-        "hotwords": _WHISPER_HOTWORDS if not is_personal else "Liquidity, Tamil, Tanglish, வணக்கம்",
+        "hotwords": _WHISPER_HOTWORDS if not use_tamil_turbo else "Liquidity, Tamil, Tanglish, வணக்கம்",
         "temperature": 0.0,
     }
 
@@ -437,7 +464,7 @@ def transcribe_audio_file(
         try:
             raw_text = _run_transcribe(model)
         except Exception as exc:
-            if _stt_device == "cuda":
+            if not use_tamil_turbo and _stt_device == "cuda":
                 _stt_fallback_reason = f"CUDA runtime fallback: {exc}"
                 logger.warning("CUDA transcription error (%s); retrying on CPU int8", exc)
                 with _whisper_lock:
@@ -455,7 +482,7 @@ def transcribe_audio_file(
     _last_stt_latency_ms = round((time.perf_counter() - started) * 1000.0, 1)
     # Preserve non-Latin scripts (such as Tamil) without altering Unicode glyphs via LLM cleanup
     has_tamil = any("\u0b80" <= ch <= "\u0bff" for ch in raw_text)
-    if has_tamil or resolved_lang == "ta":
+    if has_tamil or resolved_lang == "ta" or use_tamil_turbo:
         return _apply_phonetic_and_fuzzy_fixes(raw_text)
     return _normalize_transcript(raw_text)
 
@@ -553,97 +580,128 @@ def synthesize_speech_pyttsx3(
 _TAMIL_CHAR_RE = re.compile(r"[\u0B80-\u0BFF]")
 _EDGE_TAMIL_FEMALE_VOICE = "ta-IN-PallaviNeural"
 _EDGE_ENGLISH_FEMALE_VOICE = "en-IN-NeerjaNeural"
+_mms_tamil_model = None
+_mms_tamil_tokenizer = None
+_mms_tamil_lock = threading.Lock()
 
 
 def _select_personal_female_edge_voice(sentence: str) -> tuple[str, str, str]:
-    """Select soft female Edge neural voice per sentence script (Tamil vs English)."""
+    """Select crystal-clear soft female Edge neural voice per script (Tamil vs English)."""
     if _TAMIL_CHAR_RE.search(sentence or ""):
-        return _EDGE_TAMIL_FEMALE_VOICE, "-6%", "+2Hz"
-    return _EDGE_ENGLISH_FEMALE_VOICE, "-5%", "+2Hz"
+        return _EDGE_TAMIL_FEMALE_VOICE, "-4%", "+3Hz"
+    return _EDGE_ENGLISH_FEMALE_VOICE, "-3%", "+2Hz"
 
 
-def _split_sentences_for_tts(text: str) -> list[str]:
-    """Split text cleanly by sentence boundaries so bilingual turns switch voices accurately."""
-    parts = [p.strip() for p in re.split(r"(?<=[.!?।])\s+|\n+", (text or "").strip()) if p.strip()]
-    return parts or ([text.strip()] if text and text.strip() else [])
+def _translate_english_to_tamil(text: str) -> str:
+    """Translate clean English reply into natural Tamil before Pallavi neural TTS."""
+    clean = (text or "").strip()
+    if not clean or _TAMIL_CHAR_RE.search(clean):
+        return clean
+    try:
+        from deep_translator import GoogleTranslator
+
+        translated = GoogleTranslator(source="auto", target="ta").translate(clean)
+        if translated and translated.strip():
+            return translated.strip()
+    except Exception as exc:
+        logger.warning("Tamil translation unavailable (%s); speaking English via Neerja", exc)
+    return clean
 
 
-def _mp3_bytes_to_pcm16_frames(mp3_bytes: bytes, target_rate: int = 24000) -> bytes:
-    """Decode Edge-TTS MP3 payload in memory to mono 16-bit PCM frames via PyAV."""
-    import av
-
-    resampler = av.AudioResampler(format="s16", layout="mono", rate=target_rate)
-    pcm_chunks: list[bytes] = []
-    with av.open(io.BytesIO(mp3_bytes), format="mp3") as container:
-        for frame in container.decode(audio=0):
-            for out_frame in resampler.resample(frame):
-                pcm_chunks.append(bytes(out_frame.planes[0]))
-        for out_frame in resampler.resample(None):
-            pcm_chunks.append(bytes(out_frame.planes[0]))
-    return b"".join(pcm_chunks)
-
-
-async def _synthesize_edge_tts_wav_async(text: str) -> bytes:
-    """Synthesize bilingual Tamil/English soft female WAV bytes using Edge Neural voices."""
-    import wave
+async def _synthesize_edge_tts_mp3_async(text: str) -> bytes:
+    """Synthesize native Edge-TTS audio/mpeg (MP3) bytes without PyAV re-encoding."""
     import edge_tts
 
-    sentences = _split_sentences_for_tts(text)
-    if not sentences:
-        return b""
-
-    target_rate = 24000
-    all_pcm: list[bytes] = []
-    for sent in sentences:
-        voice_name, rate, pitch = _select_personal_female_edge_voice(sent)
-        communicate = edge_tts.Communicate(sent, voice_name, rate=rate, pitch=pitch)
-        mp3_buf = bytearray()
-        async for chunk in communicate.stream():
-            if chunk.get("type") == "audio" and chunk.get("data"):
-                mp3_buf.extend(chunk["data"])
-        if mp3_buf:
-            pcm = _mp3_bytes_to_pcm16_frames(bytes(mp3_buf), target_rate=target_rate)
-            if pcm:
-                all_pcm.append(pcm)
-
-    combined = b"".join(all_pcm)
-    if not combined:
+    voice_name, rate, pitch = _select_personal_female_edge_voice(text)
+    communicate = edge_tts.Communicate(text, voice_name, rate=rate, pitch=pitch)
+    mp3_buf = bytearray()
+    async for chunk in communicate.stream():
+        if chunk.get("type") == "audio" and chunk.get("data"):
+            mp3_buf.extend(chunk["data"])
+    result = bytes(mp3_buf)
+    if not result:
         raise RuntimeError("Edge-TTS produced empty audio stream")
-
-    wav_buf = io.BytesIO()
-    with wave.open(wav_buf, "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(target_rate)
-        wf.writeframes(combined)
-    return wav_buf.getvalue()
+    return result
 
 
-def synthesize_speech_personal_female(text: str, speed: float = 1.0) -> bytes:
-    """Synthesize warm female Tamil (Pallavi) / English (Neerja) WAV with offline SAPI5 fallback."""
+def synthesize_tamil_offline_mms(text: str) -> bytes:
+    """Synthesize offline Tamil speech using Meta facebook/mms-tts-tam on CPU (0 MB VRAM)."""
+    import numpy as np
+    import scipy.io.wavfile as wavfile
+    import torch
+
+    global _mms_tamil_model, _mms_tamil_tokenizer
+    with _mms_tamil_lock:
+        if _mms_tamil_model is None or _mms_tamil_tokenizer is None:
+            from transformers import AutoTokenizer, VitsModel
+
+            logger.info("Loading facebook/mms-tts-tam on CPU (0 MB VRAM)...")
+            _mms_tamil_tokenizer = AutoTokenizer.from_pretrained("facebook/mms-tts-tam")
+            _mms_tamil_model = VitsModel.from_pretrained("facebook/mms-tts-tam").to("cpu")
+            _mms_tamil_model.eval()
+
+    inputs = _mms_tamil_tokenizer(text, return_tensors="pt")
+    with torch.no_grad():
+        output = _mms_tamil_model(**inputs).waveform
+    waveform = output.squeeze().cpu().numpy()
+    pcm16 = (np.clip(waveform, -1.0, 1.0) * 32767.0).astype(np.int16)
+    buf = io.BytesIO()
+    wavfile.write(buf, int(getattr(_mms_tamil_model.config, "sampling_rate", 16000)), pcm16)
+    return buf.getvalue()
+
+
+def synthesize_speech_personal_female_with_mime(
+    text: str,
+    speed: float = 1.0,
+    *,
+    spoken_language: str = "ta",
+) -> tuple[bytes, str]:
+    """Synthesize studio-clear female Tamil/English MP3, with MMS/SAPI5 offline fallback."""
+    target_text = text.strip()
+    if (spoken_language or "ta").strip().lower() == "ta":
+        target_text = _translate_english_to_tamil(target_text)
+
     try:
-        return asyncio.run(_synthesize_edge_tts_wav_async(text))
+        mp3_bytes = asyncio.run(_synthesize_edge_tts_mp3_async(target_text))
+        return mp3_bytes, "audio/mpeg"
     except Exception as exc:
-        logger.warning(
-            "Edge-TTS personal female voice unavailable (%s); falling back to offline SAPI5 female voice",
-            exc,
-        )
-        return synthesize_speech_pyttsx3(text, speed=speed, prefer_female=True)
+        logger.warning("Edge-TTS unavailable (%s); switching to offline fallback", exc)
+        # NEVER send Tamil Unicode script into robotic Windows SAPI5 pyttsx3
+        if _TAMIL_CHAR_RE.search(target_text):
+            try:
+                return synthesize_tamil_offline_mms(target_text), "audio/wav"
+            except Exception as mms_exc:
+                logger.warning("Offline MMS Tamil TTS failed (%s); falling back to English SAPI5", mms_exc)
+                if not _TAMIL_CHAR_RE.search(text):
+                    return synthesize_speech_pyttsx3(text, speed=speed, prefer_female=True), "audio/wav"
+                raise
+        return synthesize_speech_pyttsx3(target_text, speed=speed, prefer_female=True), "audio/wav"
 
 
-def synthesize_speech_offline(
+def synthesize_speech_personal_female(text: str, speed: float = 1.0, *, spoken_language: str = "ta") -> bytes:
+    """Synthesize warm female speech bytes (backward-compatible helper)."""
+    data, _ = synthesize_speech_personal_female_with_mime(text, speed=speed, spoken_language=spoken_language)
+    return data
+
+
+def synthesize_speech_offline_with_mime(
     text: str,
     voice: str = "af_heart",
     speed: float = 1.0,
     voice_profile: str = "default",
-) -> bytes:
-    """Generate WAV audio (personal_female Edge/SAPI5 or CPU Kokoro/SAPI5)."""
+    spoken_language: str = "en",
+) -> tuple[bytes, str]:
+    """Generate native MP3/WAV audio along with its exact MIME content type."""
     clean_text = text.strip()
     if not clean_text:
-        return b""
+        return b"", "audio/wav"
 
     if (voice_profile or "default").strip().lower() == "personal_female":
-        return synthesize_speech_personal_female(clean_text, speed=speed)
+        return synthesize_speech_personal_female_with_mime(
+            clean_text,
+            speed=speed,
+            spoken_language=spoken_language or "ta",
+        )
 
     kokoro = get_kokoro_tts()
     if kokoro is not None:
@@ -657,13 +715,31 @@ def synthesize_speech_offline(
             )
             buf = io.BytesIO()
             sf.write(buf, samples, sample_rate, format="WAV")
-            return buf.getvalue()
+            return buf.getvalue(), "audio/wav"
         except Exception as exc:
             logger.warning(
                 "Kokoro synthesis failed (%s), falling back to native engine", exc
             )
 
-    return synthesize_speech_pyttsx3(clean_text, speed=speed)
+    return synthesize_speech_pyttsx3(clean_text, speed=speed), "audio/wav"
+
+
+def synthesize_speech_offline(
+    text: str,
+    voice: str = "af_heart",
+    speed: float = 1.0,
+    voice_profile: str = "default",
+    spoken_language: str = "en",
+) -> bytes:
+    """Generate speech bytes (returns MP3 for personal_female or WAV offline)."""
+    data, _ = synthesize_speech_offline_with_mime(
+        text,
+        voice=voice,
+        speed=speed,
+        voice_profile=voice_profile,
+        spoken_language=spoken_language,
+    )
+    return data
 
 
 # ---------------------------------------------------------------------------
@@ -678,7 +754,8 @@ class SpeechRequest(BaseModel):
     voice: Optional[str] = "af_heart"
     voice_id: Optional[str] = None
     voice_profile: str = "default"
-    response_format: str = "wav"
+    spoken_language: Optional[str] = None
+    response_format: str = "mp3"
     speed: float = 1.0
 
     @property
@@ -739,19 +816,22 @@ async def audio_transcriptions(
 
 @router.post("/speech")
 async def audio_speech(req: SpeechRequest):
-    """OpenAI-compatible text-to-speech endpoint (Edge Pallavi/Neerja personal or CPU fallback)."""
+    """OpenAI-compatible text-to-speech endpoint returning native MP3 (Edge) or WAV."""
     text = req.prompt_text
     if not text:
         raise HTTPException(status_code=400, detail="Missing 'input' field")
 
     voice = req.voice_id or req.voice or "af_heart"
+    profile = (req.voice_profile or "default").strip().lower()
+    spoken_lang = req.spoken_language or ("ta" if profile == "personal_female" else "en")
     try:
-        audio_data = await asyncio.to_thread(
-            synthesize_speech_offline,
+        audio_data, media_type = await asyncio.to_thread(
+            synthesize_speech_offline_with_mime,
             text,
             voice=voice,
             speed=req.speed,
-            voice_profile=req.voice_profile or "default",
+            voice_profile=profile,
+            spoken_language=spoken_lang,
         )
     except Exception as exc:
         logger.exception("Offline speech synthesis error: %s", exc)
@@ -759,10 +839,10 @@ async def audio_speech(req: SpeechRequest):
 
     return Response(
         content=audio_data,
-        media_type="audio/wav",
+        media_type=media_type,
         headers={
-            "Content-Type": "audio/wav",
-            "X-Audio-Backend": req.voice_profile or "offline-cpu",
+            "Content-Type": media_type,
+            "X-Audio-Backend": profile or "offline-cpu",
         },
     )
 
@@ -802,6 +882,18 @@ async def audio_health():
             "device": "cpu",
             "vram_usage": "0 MB",
             "estimated_vram_mb": 0,
+            "personal_voices": [_EDGE_TAMIL_FEMALE_VOICE, _EDGE_ENGLISH_FEMALE_VOICE],
+            "personal_format": "audio/mpeg",
+            "offline_tamil_fallback": "facebook/mms-tts-tam",
+        },
+        "tamil_stt": {
+            "backend": "faster-whisper",
+            "model": _TAMIL_STT_MODEL_NAME,
+            "device": "cpu",
+            "compute_type": "int8",
+            "cpu_threads": 8,
+            "vram_usage": "0 MB",
+            "initialized": _tamil_whisper_model is not None,
         },
         "vram_budget": {
             "max_gpu_vram_mb": 6144,
