@@ -484,6 +484,12 @@ def create_app(
     app.include_router(research_router)
     app.include_router(analytics_router)
     app.include_router(audio_router)
+    try:
+        from openjarvis.server.export_routes import export_router
+
+        app.include_router(export_router)
+    except Exception as exc:
+        logger.debug("Export router skipped: %s", exc)
     include_all_routes(app)
 
     # Restore SendBlue channel bindings from database on startup

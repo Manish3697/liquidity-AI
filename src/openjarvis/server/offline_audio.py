@@ -689,36 +689,98 @@ _mms_tamil_model = None
 _mms_tamil_tokenizer = None
 _mms_tamil_lock = threading.Lock()
 
+_COLLOQUIAL_TAMIL_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"நீங்கள்\s+எப்படி\s+இருக்கிறீர்கள்\??"), "நீங்க எப்படி இருக்கீங்க?"),
+    (re.compile(r"தாங்கள்\s+எப்படி\s+இருக்கிறீர்கள்\??"), "நீங்க எப்படி இருக்கீங்க?"),
+    (re.compile(r"நீ\s+எப்படி\s+இருக்கிறாய்\??"), "நீ எப்படி இருக்க?"),
+    (re.compile(r"நான்\s+(?:நல்லபடி|நலமாக|நன்றாக)\s+இருக்கிறேன்"), "நான் நல்லா இருக்கேன்"),
+    (re.compile(r"(?:நல்லபடி|நலமாக|நன்றாக)\s+இருக்கிறேன்"), "நல்லா இருக்கேன்"),
+    (re.compile(r"நான்\s+உங்களுக்கு\s+(?:எவ்வாறு|எப்படி)\s+உதவ\s+முடியும்\??"), "சொல்லுங்க என்ன விஷயம்?"),
+    (re.compile(r"(?:எவ்வாறு|எப்படி)\s+உதவ\s+முடியும்\??"), "என்ன பண்ணனும் சொல்லுங்க?"),
+    (re.compile(r"உங்களுக்கு\s+உதவ\s+விரும்புகிறேன்"), "உங்களுக்கு ஹெல்ப் பண்ண ரெடியா இருக்கேன்"),
+    (re.compile(r"உதவி\s+செய்ய\s+விரும்புகிறேன்|உதவ\s+விரும்புகிறேன்"), "உதவ ரெடியா இருக்கேன்"),
+    (re.compile(r"உங்களை(?:ச்|\s+)?\s*(?:சந்தித்ததில்|பார்த்து)\s+மகிழ்ச்சி(?:\s+அடைகிறேன்|\s+பெற்று\s+இருக்கிறேன்)?"), "உங்ககிட்ட பேசுறதுல ரொம்ப சந்தோஷம்"),
+    (re.compile(r"நான்\s+இங்கே\s+(?:தான்\s+)?இருக்கிறேன்"), "நான் இங்க தான் இருக்கேன்"),
+    (re.compile(r"கவலைப்பட\s+வேண்டாம்|கவலைப்படாதீர்கள்"), "கவலைப்படாதீங்க"),
+    (re.compile(r"தயவுசெய்து\s*"), ""),
+    (re.compile(r"சொல்லுங்கள்"), "சொல்லுங்க"),
+    (re.compile(r"செய்கிறேன்"), "பண்றேன்"),
+    (re.compile(r"செய்யுங்கள்"), "பண்ணுங்க"),
+    (re.compile(r"செய்யலாம்"), "பண்ணலாம்"),
+    (re.compile(r"வருகிறேன்"), "வரேன்"),
+    (re.compile(r"நினைக்கிறேன்"), "நினைக்குறேன்"),
+    (re.compile(r"விரும்புகிறேன்"), "நினைக்குறேன்"),
+    (re.compile(r"புரிகிறது"), "புரியுது"),
+    (re.compile(r"தெரிகிறது"), "தெரியுது"),
+    (re.compile(r"மன்னிக்கவும்"), "சாரிங்க"),
+    (re.compile(r"நீங்கள்\b"), "நீங்க"),
+    (re.compile(r"\bதாங்கள்\b"), "நீங்க"),
+    (re.compile(r"(?<![\u0B80-\u0BFF])ஆம்(?=[,\s!.?]|$)"), "ஆமா"),
+    (re.compile(r"(?<![\u0B80-\u0BFF])இல்லை(?=[,\s])"), "இல்ல"),
+)
+
+
+def to_natural_spoken_tamil(text: str) -> str:
+    """Convert stiff textbook/Google-Translate Tamil into modern spoken பேச்சுத் தமிழ்."""
+    clean = re.sub(r"\s+", " ", (text or "").strip())
+    if not clean or not _TAMIL_CHAR_RE.search(clean):
+        return clean
+    out = clean
+    for pattern, replacement in _COLLOQUIAL_TAMIL_REPLACEMENTS:
+        out = pattern.sub(replacement, out)
+    out = re.sub(r"\s+([,!?\.])", r"\1", out)
+    out = re.sub(r"\s{2,}", " ", out).strip()
+    return out
+
+
+def _add_conversational_pauses(text: str) -> str:
+    """Insert natural pauses at clause boundaries for warmer human TTS cadence."""
+    clean = re.sub(r"\s+", " ", (text or "").strip())
+    if not clean:
+        return clean
+    # Gently pause after warm greetings / connectors so PallaviNeural breathes naturally
+    clean = re.sub(
+        r"\b(வணக்கம்|ஹாய்|சரி|ஆனா|அப்புறம்|அதனால|கவலைப்படாதீங்க|சொல்லுங்க)(?!\s*[,.\!\?])",
+        r"\1,",
+        clean,
+    )
+    clean = re.sub(r"\s*—\s*|\s+-\s+", "... ", clean)
+    clean = re.sub(r",{2,}", ",", clean)
+    return clean.strip()
+
 
 def _select_personal_female_edge_voice(sentence: str) -> tuple[str, str, str]:
-    """Select crystal-clear soft female Edge neural voice per script (Tamil vs English)."""
+    """Select warm conversational female Edge neural voice & tuned natural prosody."""
     if _TAMIL_CHAR_RE.search(sentence or ""):
-        return _EDGE_TAMIL_FEMALE_VOICE, "-4%", "+3Hz"
-    return _EDGE_ENGLISH_FEMALE_VOICE, "-3%", "+2Hz"
+        return _EDGE_TAMIL_FEMALE_VOICE, "-2%", "+1Hz"
+    return _EDGE_ENGLISH_FEMALE_VOICE, "-2%", "+1Hz"
 
 
 def _translate_english_to_tamil(text: str) -> str:
-    """Translate clean English reply into natural Tamil before Pallavi neural TTS."""
+    """Translate English reply into modern colloquial spoken Tamil (பேச்சுத் தமிழ்)."""
     clean = (text or "").strip()
-    if not clean or _TAMIL_CHAR_RE.search(clean):
+    if not clean:
         return clean
+    if _TAMIL_CHAR_RE.search(clean):
+        return to_natural_spoken_tamil(clean)
     try:
         from deep_translator import GoogleTranslator
 
         translated = GoogleTranslator(source="auto", target="ta").translate(clean)
         if translated and translated.strip():
-            return translated.strip()
+            return to_natural_spoken_tamil(translated.strip())
     except Exception as exc:
         logger.warning("Tamil translation unavailable (%s); speaking English via Neerja", exc)
     return clean
 
 
 async def _synthesize_edge_tts_mp3_async(text: str) -> bytes:
-    """Synthesize native Edge-TTS audio/mpeg (MP3) bytes without PyAV re-encoding."""
+    """Synthesize native Edge-TTS audio/mpeg (MP3) bytes with natural clause pauses."""
     import edge_tts
 
-    voice_name, rate, pitch = _select_personal_female_edge_voice(text)
-    communicate = edge_tts.Communicate(text, voice_name, rate=rate, pitch=pitch)
+    prepared = _add_conversational_pauses(text)
+    voice_name, rate, pitch = _select_personal_female_edge_voice(prepared)
+    communicate = edge_tts.Communicate(prepared, voice_name, rate=rate, pitch=pitch)
     mp3_buf = bytearray()
     async for chunk in communicate.stream():
         if chunk.get("type") == "audio" and chunk.get("data"):
@@ -801,7 +863,11 @@ def synthesize_speech_offline_with_mime(
     if not clean_text:
         return b"", "audio/wav"
 
-    if (voice_profile or "default").strip().lower() == "personal_female":
+    if (
+        (voice_profile or "default").strip().lower() == "personal_female"
+        or (spoken_language or "").strip().lower() == "ta"
+        or _TAMIL_CHAR_RE.search(clean_text)
+    ):
         return synthesize_speech_personal_female_with_mime(
             clean_text,
             speed=speed,

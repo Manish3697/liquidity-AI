@@ -18,7 +18,7 @@ import {
   processPickedFile,
   toAttachmentPayloads,
 } from '../../lib/attachments';
-import { AttachmentChipList, ControlToggles, ModelModeSwitcher } from '../PromptControls';
+import { AttachmentChipList, ControlToggles, LanguageSelectors, ModelModeSwitcher } from '../PromptControls';
 import { MicButton } from './MicButton';
 import { useSpeech } from '../../hooks/useSpeech';
 import type {
@@ -110,6 +110,10 @@ export function InputArea() {
   const setAgenticMode = useAppStore((s) => s.setAgenticMode);
   const deepSearch = useAppStore((s) => s.deepSearch);
   const setDeepSearch = useAppStore((s) => s.setDeepSearch);
+  const textLanguage = useAppStore((s) => s.textLanguage);
+  const setTextLanguage = useAppStore((s) => s.setTextLanguage);
+  const speechLanguage = useAppStore((s) => s.speechLanguage);
+  const setSpeechLanguage = useAppStore((s) => s.setSpeechLanguage);
   const sessionMode = useAppStore((s) => s.sessionMode);
   const streamState = useAppStore((s) => s.streamState);
   const messages = useAppStore((s) => s.messages);
@@ -496,6 +500,9 @@ export function InputArea() {
           ...(attachmentPayloads.length > 0 ? { attachments: attachmentPayloads } : {}),
           route_mode: sessionMode === 'personal' ? 'fast' : routeMode,
           mode: sessionMode,
+          chat_id: convId,
+          text_language: textLanguage,
+          speech_language: speechLanguage,
           web_search: sessionMode === 'personal' ? false : webSearch,
           agentic_mode: sessionMode === 'personal' ? false : agenticMode,
           deep_search: sessionMode === 'personal' ? false : deepSearch,
@@ -712,9 +719,9 @@ export function InputArea() {
       onDragLeave={() => setIsDragging(false)}
       onDrop={handleDrop}
     >
-      {sessionMode !== 'personal' && (
-        <div className="mb-2 flex flex-col gap-1">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="mb-2 flex flex-col gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {sessionMode !== 'personal' ? (
             <ControlToggles
               webSearch={webSearch}
               agenticMode={agenticMode}
@@ -725,6 +732,18 @@ export function InputArea() {
               disabled={streamState.isStreaming}
               variant="classic"
             />
+          ) : (
+            <div />
+          )}
+          <LanguageSelectors
+            textLanguage={textLanguage}
+            speechLanguage={speechLanguage}
+            onChangeTextLanguage={setTextLanguage}
+            onChangeSpeechLanguage={setSpeechLanguage}
+            disabled={streamState.isStreaming}
+            variant="classic"
+          />
+          {sessionMode !== 'personal' && (
             <button
               type="button"
               onClick={() => setDeepResearch(!deepResearch)}
@@ -741,21 +760,21 @@ export function InputArea() {
               <Search size={12} />
               Deep Research
             </button>
-          </div>
-          {deepResearch && corpusSync.syncing && corpusSync.itemsSynced > 0 && (
-            <div
-              className="text-[11px] leading-snug"
-              style={{ color: 'var(--color-text-tertiary)' }}
-            >
-              Searching over{' '}
-              <span key={corpusSync.itemsSynced} className="sync-bump" style={{ color: 'var(--color-text-secondary)' }}>
-                {corpusSync.itemsSynced.toLocaleString()}
-              </span>{' '}
-              items — sync in progress, results will improve as more data is indexed.
-            </div>
           )}
         </div>
-      )}
+        {sessionMode !== 'personal' && deepResearch && corpusSync.syncing && corpusSync.itemsSynced > 0 && (
+          <div
+            className="text-[11px] leading-snug"
+            style={{ color: 'var(--color-text-tertiary)' }}
+          >
+            Searching over{' '}
+            <span key={corpusSync.itemsSynced} className="sync-bump" style={{ color: 'var(--color-text-secondary)' }}>
+              {corpusSync.itemsSynced.toLocaleString()}
+            </span>{' '}
+            items — sync in progress, results will improve as more data is indexed.
+          </div>
+        )}
+      </div>
 
       <AttachmentChipList attachments={attachments} onRemove={removeAttachment} variant="classic" />
 

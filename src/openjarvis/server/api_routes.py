@@ -204,6 +204,33 @@ async def message_agent(agent_id: str, req: AgentMessageRequest, request: Reques
 memory_router = APIRouter(prefix="/v1/memory", tags=["memory"])
 
 
+@memory_router.get("")
+def list_personal_memories(limit: int = 100):
+    """List saved cross-chat long-term facts and recent chat summaries."""
+    try:
+        from openjarvis.core.personal_memory import list_memories
+
+        return list_memories(limit=limit)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@memory_router.delete("/{item_id}")
+def delete_personal_memory(item_id: str):
+    """Delete a saved long-term memory item or transcript summary by ID (or 'all')."""
+    try:
+        from openjarvis.core.personal_memory import delete_memory
+
+        removed = delete_memory(item_id)
+        if not removed and item_id.lower() != "all":
+            raise HTTPException(status_code=404, detail=f"Memory item not found: {item_id}")
+        return {"status": "deleted", "id": item_id, "removed": removed}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
 def _get_memory_backend(request: Request):
     """Return the app-level memory backend, falling back to a fresh SQLiteMemory.
 

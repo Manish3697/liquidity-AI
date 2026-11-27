@@ -15,6 +15,8 @@ import {
   Globe,
   Bot,
   Brain,
+  Languages,
+  Volume2,
 } from 'lucide-react';
 import type { AttachedFile, ModelInfo, RouteMode } from '../types';
 import { formatFileSize } from '../lib/attachments';
@@ -453,6 +455,112 @@ export function ControlToggles({
           </button>
         );
       })}
+    </div>
+  );
+}
+
+interface LanguageSelectorsProps {
+  textLanguage: 'auto' | 'en' | 'ta';
+  speechLanguage: 'auto' | 'ta' | 'en';
+  onChangeTextLanguage: (lang: 'auto' | 'en' | 'ta') => void;
+  onChangeSpeechLanguage: (lang: 'auto' | 'ta' | 'en') => void;
+  disabled?: boolean;
+  variant?: 'hud' | 'classic';
+}
+
+const TEXT_LANG_OPTIONS: Array<{ id: 'auto' | 'en' | 'ta'; label: string }> = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'en', label: 'English' },
+  { id: 'ta', label: 'தமிழ்' },
+];
+
+const SPEECH_LANG_OPTIONS: Array<{ id: 'auto' | 'ta' | 'en'; label: string }> = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'ta', label: 'தமிழ்' },
+  { id: 'en', label: 'English' },
+];
+
+export function LanguageSelectors({
+  textLanguage,
+  speechLanguage,
+  onChangeTextLanguage,
+  onChangeSpeechLanguage,
+  disabled = false,
+  variant = 'classic',
+}: LanguageSelectorsProps) {
+  const isHud = variant === 'hud';
+  const pillContainerStyle = {
+    background: isHud ? 'rgba(255, 255, 255, 0.04)' : 'var(--color-bg-secondary)',
+    border: isHud ? '1px solid rgba(255, 255, 255, 0.1)' : '1px solid var(--color-border)',
+  };
+
+  const renderBtnStyle = (active: boolean) => ({
+    background: active
+      ? isHud
+        ? 'rgba(56, 189, 248, 0.2)'
+        : 'var(--color-accent-subtle)'
+      : 'transparent',
+    color: active
+      ? isHud
+        ? '#7DD3FC'
+        : 'var(--color-accent)'
+      : isHud
+        ? '#A1A1AA'
+        : 'var(--color-text-tertiary)',
+  });
+
+  return (
+    <div
+      data-testid="language-selectors"
+      className="flex flex-wrap items-center gap-2 text-[11px]"
+    >
+      <div
+        data-testid="text-language-selector"
+        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full"
+        style={pillContainerStyle}
+        title="Written response language"
+      >
+        <Languages size={11} className="ml-1 opacity-75 shrink-0" />
+        <span className="font-mono text-[10px] opacity-75 mr-0.5">Text:</span>
+        {TEXT_LANG_OPTIONS.map((opt) => (
+          <button
+            key={opt.id}
+            type="button"
+            disabled={disabled}
+            aria-pressed={textLanguage === opt.id}
+            data-testid={`text-lang-${opt.id}`}
+            onClick={() => onChangeTextLanguage(opt.id)}
+            className="px-2 py-0.5 rounded-full font-medium transition-colors cursor-pointer disabled:opacity-50"
+            style={renderBtnStyle(textLanguage === opt.id)}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+
+      <div
+        data-testid="speech-language-selector"
+        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full"
+        style={pillContainerStyle}
+        title="Spoken voice TTS language"
+      >
+        <Volume2 size={11} className="ml-1 opacity-75 shrink-0" />
+        <span className="font-mono text-[10px] opacity-75 mr-0.5">Voice:</span>
+        {SPEECH_LANG_OPTIONS.map((opt) => (
+          <button
+            key={opt.id}
+            type="button"
+            disabled={disabled}
+            aria-pressed={speechLanguage === opt.id}
+            data-testid={`speech-lang-${opt.id}`}
+            onClick={() => onChangeSpeechLanguage(opt.id)}
+            className="px-2 py-0.5 rounded-full font-medium transition-colors cursor-pointer disabled:opacity-50"
+            style={renderBtnStyle(speechLanguage === opt.id)}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

@@ -1260,3 +1260,69 @@ export async function setInferenceSource(
 export const stageInferenceSource = (
   src: InferenceSource & { apiKey?: string },
 ): Promise<void> => setInferenceSource(src, { pending: true });
+
+// ---------------------------------------------------------------------------
+// Persistent Cross-Chat Memory & Chat Export
+// ---------------------------------------------------------------------------
+
+export interface PersonalMemoryFact {
+  id: string;
+  category: string;
+  fact: string;
+  keywords: string[];
+  chat_id?: string;
+  mode?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface PersonalMemoryTranscript {
+  id: string;
+  chat_id?: string;
+  mode?: string;
+  timestamp?: string;
+  user: string;
+  assistant: string;
+  summary: string;
+}
+
+export interface PersonalMemoryListResponse {
+  facts: PersonalMemoryFact[];
+  transcripts: PersonalMemoryTranscript[];
+  total_facts: number;
+  total_transcripts: number;
+  store_path?: string;
+}
+
+export async function fetchPersonalMemories(
+  limit: number = 100,
+): Promise<PersonalMemoryListResponse> {
+  const res = await apiFetch(`/v1/memory?limit=${limit}`);
+  if (!res.ok) throw new Error(`Failed to load memories: ${res.status}`);
+  return res.json();
+}
+
+export async function deletePersonalMemory(itemId: string): Promise<{ removed: boolean }> {
+  const res = await apiFetch(`/v1/memory/${encodeURIComponent(itemId)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) throw new Error(`Failed to delete memory: ${res.status}`);
+  return res.json();
+}
+
+export async function exportChatFile(payload: {
+  title: string;
+  mode: string;
+  format: 'txt' | 'pdf' | 'docx';
+  messages: Array<{ role: string; content: string; timestamp?: number }>;
+}): Promise<Blob> {
+  const res = await apiFetch('/v1/export/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(`Export failed (${res.status})`);
+  }
+  return res.blob();
+}

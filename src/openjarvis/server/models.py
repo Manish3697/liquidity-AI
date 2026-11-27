@@ -53,6 +53,9 @@ class ChatCompletionRequest(BaseModel):
     attachments: Optional[List[AttachmentPayload]] = None
     route_mode: Optional[str] = None
     mode: Optional[str] = None
+    chat_id: Optional[str] = None
+    text_language: Optional[str] = "auto"
+    speech_language: Optional[str] = "auto"
     web_search: bool = True
     agentic_mode: bool = True
     deep_search: bool = False

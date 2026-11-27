@@ -5,13 +5,15 @@ import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import 'katex/dist/katex.min.css';
-import { Copy, Check } from 'lucide-react';
+import { Copy, Check, Volume2, Square, GitBranch } from 'lucide-react';
+import { toast } from 'sonner';
 import { AudioPlayer } from './AudioPlayer';
 import { ToolCallCard } from './ToolCallCard';
 import { ResearchTimeline } from './ResearchTimeline';
 import { rehypeCitations } from '../../lib/rehype-citations';
 import { XRayFooter } from './XRayFooter';
-import { SpeakMessageButton } from './SpeakMessageButton';
+import { useTts } from '../../hooks/useTts';
+import { useAppStore } from '../../lib/store';
 import type { ChatMessage } from '../../types';
 import { stripThinkTags } from '../../lib/message-text';
 
@@ -88,29 +90,80 @@ function CodeBlockPre({ children, ...props }: any) {
   );
 }
 
-function CopyMessageButton({ content }: { content: string }) {
+function CopyActionButton({
+  content,
+  label = 'Copy',
+  testId,
+}: {
+  content: string;
+  label?: string;
+  testId?: string;
+}) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = () => {
-    navigator.clipboard.writeText(content);
+    void navigator.clipboard.writeText(content);
     setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    window.setTimeout(() => setCopied(false), 1800);
   };
 
   return (
     <button
+      type="button"
+      data-testid={testId}
       onClick={handleCopy}
-      className="p-1 rounded opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
-      style={{ color: 'var(--color-text-tertiary)' }}
-      title="Copy message"
+      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] transition-colors cursor-pointer hover:opacity-100 opacity-75"
+      style={{ color: copied ? 'var(--color-accent)' : 'var(--color-text-tertiary)' }}
+      title={copied ? 'Copied!' : label}
     >
-      {copied ? <Check size={14} /> : <Copy size={14} />}
+      {copied ? <Check size={12} /> : <Copy size={12} />}
+      <span>{copied ? 'Copied' : label}</span>
     </button>
+  );
+}
+
+function SpeakLoudActionButton({
+  messageId,
+  content,
+}: {
+  messageId: string;
+  content: string;
+}) {
+  const { speak, stop, speakingId, state, error, errorId } = useTts();
+  const isMine = speakingId === messageId;
+  const busy = isMine && (state === 'loading' || state === 'speaking');
+  const messageError = errorId === messageId ? error : null;
+
+  return (
+    <>
+      <button
+        type="button"
+        data-testid="speak-loud-btn"
+        onClick={() => (busy ? stop() : void speak(messageId, content))}
+        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] transition-colors cursor-pointer hover:opacity-100 opacity-75"
+        style={{
+          color: busy ? 'var(--color-accent)' : 'var(--color-text-tertiary)',
+          opacity: busy ? 1 : undefined,
+        }}
+        title={busy ? 'Stop speaking' : 'Speak aloud'}
+        aria-label={busy ? 'Stop reading message' : 'Speak response aloud'}
+      >
+        {busy ? <Square size={12} /> : <Volume2 size={12} />}
+        <span>{busy ? 'Stop' : 'Speak'}</span>
+      </button>
+      {messageError && (
+        <span role="alert" className="text-xs" style={{ color: 'var(--color-error)' }}>
+          {messageError}
+        </span>
+      )}
+    </>
   );
 }
 
 export function MessageBubble({ message, isLive = false }: Props) {
   const isUser = message.role === 'user';
+  const activeId = useAppStore((s) => s.activeId);
+  const branchConversation = useAppStore((s) => s.branchConversation);
 
   const cleanContent = useMemo(() => stripThinkTags(message.content), [message.content]);
 
@@ -132,7 +185,7 @@ export function MessageBubble({ message, isLive = false }: Props) {
 
   if (isUser) {
     return (
-      <div className="flex justify-end mb-4">
+      <div className="group flex flex-col items-end mb-4">
         <div
           dir="auto"
           className="max-w-[85%] px-4 py-2.5 text-sm leading-relaxed"
@@ -145,6 +198,9 @@ export function MessageBubble({ message, isLive = false }: Props) {
           }}
         >
           {message.content}
+        </div>
+        <div className="mt-1 flex items-center justify-end">
+          <CopyActionButton content={message.content} label="Copy Prompt" testId="copy-prompt-btn" />
         </div>
       </div>
     );
@@ -189,13 +245,27 @@ export function MessageBubble({ message, isLive = false }: Props) {
         </div>
       )}
 
-      {/* Footer: copy + read aloud + x-ray */}
-      <div className="flex items-center gap-2 mt-1.5">
-        <CopyMessageButton content={cleanContent} />
-        {!isUser && !isLive && (
-          <SpeakMessageButton messageId={message.id} content={cleanContent} />
-        )}
-      </div>
+      {/* Footer: copy + speak loud + branch new chat + x-ray */}
+      {cleanContent && !isLive && (
+        <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+          <CopyActionButton content={cleanContent} label="Copy" testId="copy-response-btn" />
+          <SpeakLoudActionButton messageId={message.id} content={cleanContent} />
+          <button
+            type="button"
+            data-testid="branch-chat-btn"
+            onClick={() => {
+              const newId = branchConversation(activeId, message.id);
+              if (newId) toast.success('Branched into a new chat session');
+            }}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] transition-colors cursor-pointer hover:opacity-100 opacity-75"
+            style={{ color: 'var(--color-text-tertiary)' }}
+            title="Branch conversation from this message into a new chat"
+          >
+            <GitBranch size={12} />
+            <span>Branch</span>
+          </button>
+        </div>
+      )}
       <XRayFooter
         usage={message.usage}
         telemetry={message.telemetry}

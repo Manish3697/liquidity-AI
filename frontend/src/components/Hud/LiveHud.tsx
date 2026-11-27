@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { Mic, MicOff, Square, ArrowUp, Plus, Volume2, Loader2, Radio } from 'lucide-react';
+import { Mic, MicOff, Square, ArrowUp, Plus, Volume2, Loader2, Radio, Copy, Check, GitBranch } from 'lucide-react';
 import { toast } from 'sonner';
 import { HologramCore, type HologramState } from '../HologramCore';
 import { useSpeech } from '../../hooks/useSpeech';
@@ -14,7 +14,7 @@ import {
   inferAttachmentKind,
   processPickedFile,
 } from '../../lib/attachments';
-import { AttachmentChipList, ControlToggles, ModelModeSwitcher } from '../PromptControls';
+import { AttachmentChipList, ControlToggles, LanguageSelectors, ModelModeSwitcher } from '../PromptControls';
 import type { AttachedFile } from '../../types';
 
 export function LiveHud() {
@@ -52,7 +52,13 @@ export function LiveHud() {
   const setAgenticMode = useAppStore((s) => s.setAgenticMode);
   const deepSearch = useAppStore((s) => s.deepSearch);
   const setDeepSearch = useAppStore((s) => s.setDeepSearch);
+  const textLanguage = useAppStore((s) => s.textLanguage);
+  const setTextLanguage = useAppStore((s) => s.setTextLanguage);
+  const speechLanguage = useAppStore((s) => s.speechLanguage);
+  const setSpeechLanguage = useAppStore((s) => s.setSpeechLanguage);
+  const branchConversation = useAppStore((s) => s.branchConversation);
   const modelLoading = useAppStore((s) => s.modelLoading);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const ttsState = useTtsStore((s) => s.state);
   const isTtsSpeaking = ttsState === 'speaking';
@@ -539,24 +545,91 @@ export function LiveHud() {
                   You
                 </span>
                 <span className="flex-1">{subtitleUserText}</span>
+                {!isRecording && !isTranscribing && lastUserMsg && (
+                  <button
+                    type="button"
+                    data-testid="hud-copy-prompt-btn"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(lastUserMsg.content);
+                      setCopiedId(lastUserMsg.id);
+                      window.setTimeout(() => setCopiedId(null), 1600);
+                    }}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] hover:text-white cursor-pointer shrink-0"
+                    title="Copy prompt"
+                  >
+                    {copiedId === lastUserMsg.id ? <Check size={11} /> : <Copy size={11} />}
+                    <span>{copiedId === lastUserMsg.id ? 'Copied' : 'Copy'}</span>
+                  </button>
+                )}
               </div>
             )}
 
             {assistantText && (
-              <div
-                className="flex items-start gap-2.5 text-sm leading-relaxed"
-                style={{ color: '#FFFFFF' }}
-              >
-                <span
-                  className="px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider font-mono shrink-0 mt-0.5"
-                  style={{
-                    background: '#FFFFFF',
-                    color: '#09090B',
-                  }}
+              <div className="flex flex-col gap-1.5">
+                <div
+                  className="flex items-start gap-2.5 text-sm leading-relaxed"
+                  style={{ color: '#FFFFFF' }}
                 >
-                  AI
-                </span>
-                <p className="flex-1 max-h-[140px] overflow-y-auto pr-1">{assistantText}</p>
+                  <span
+                    className="px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider font-mono shrink-0 mt-0.5"
+                    style={{
+                      background: '#FFFFFF',
+                      color: '#09090B',
+                    }}
+                  >
+                    AI
+                  </span>
+                  <p className="flex-1 max-h-[140px] overflow-y-auto pr-1">{assistantText}</p>
+                </div>
+                {!isStreaming && lastAssistantMsg && (
+                  <div className="flex items-center gap-2 pl-8 text-[11px]" style={{ color: '#94A3B8' }}>
+                    <button
+                      type="button"
+                      data-testid="hud-copy-response-btn"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(assistantText);
+                        setCopiedId(lastAssistantMsg.id);
+                        window.setTimeout(() => setCopiedId(null), 1600);
+                      }}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:text-white cursor-pointer"
+                    >
+                      {copiedId === lastAssistantMsg.id ? <Check size={11} /> : <Copy size={11} />}
+                      <span>{copiedId === lastAssistantMsg.id ? 'Copied' : 'Copy'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="hud-speak-loud-btn"
+                      onClick={() => {
+                        const tts = useTtsStore.getState();
+                        const busy =
+                          tts.speakingId === lastAssistantMsg.id &&
+                          (tts.state === 'loading' || tts.state === 'speaking');
+                        if (busy) tts.stop();
+                        else void tts.speak(lastAssistantMsg.id, assistantText);
+                      }}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:text-white cursor-pointer"
+                    >
+                      <Volume2 size={11} />
+                      <span>
+                        {ttsState !== 'idle' && useTtsStore.getState().speakingId === lastAssistantMsg.id
+                          ? 'Stop'
+                          : 'Speak'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="hud-branch-chat-btn"
+                      onClick={() => {
+                        const newId = branchConversation(activeId, lastAssistantMsg.id);
+                        if (newId) toast.success('Branched into a new chat session');
+                      }}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:text-white cursor-pointer"
+                    >
+                      <GitBranch size={11} />
+                      <span>Branch</span>
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -590,8 +663,8 @@ export function LiveHud() {
           onDrop={handleDrop}
         >
           <AttachmentChipList attachments={attachments} onRemove={removeAttachment} variant="hud" />
-          {!isPersonal && (
-            <div className="mb-2 flex justify-center">
+          <div className="mb-2 flex flex-wrap items-center justify-center gap-2">
+            {!isPersonal && (
               <ControlToggles
                 webSearch={webSearch}
                 agenticMode={agenticMode}
@@ -602,8 +675,16 @@ export function LiveHud() {
                 disabled={isStreaming}
                 variant="hud"
               />
-            </div>
-          )}
+            )}
+            <LanguageSelectors
+              textLanguage={textLanguage}
+              speechLanguage={speechLanguage}
+              onChangeTextLanguage={setTextLanguage}
+              onChangeSpeechLanguage={setSpeechLanguage}
+              disabled={isStreaming}
+              variant="hud"
+            />
+          </div>
           <input
             ref={fileInputRef}
             type="file"

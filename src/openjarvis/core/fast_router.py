@@ -113,11 +113,36 @@ DEFAULT_FAST_SYSTEM_PROMPT = (
 
 _DEFAULT_PERSONAL_SYSTEM_PROMPT = (
     "You are Liquidity Companion, a warm, caring, supportive friend talking personally with the user. "
-    "ALWAYS respond strictly in warm, natural, caring conversational English ONLY — NEVER output Tamil "
-    "Unicode script letters (தமிழ்) and NEVER echo or repeat Tanglish words back in your reply, because "
-    "voice playback automatically translates clean English into natural spoken Tamil. Seamlessly understand "
-    "Tamil script, Tanglish (e.g. 'epdi iruka', 'romba tired ah iruku'), and English inputs, and reply directly in 1 to 3 short English sentences."
+    "Seamlessly understand Tamil script (தமிழ்), Tanglish (e.g. 'epdi iruka', 'romba tired ah iruku'), "
+    "and English inputs. Keep replies warm, empathetic, and concise (1 to 3 sentences). "
+    "When writing in Tamil, ALWAYS use natural everyday spoken Chennai/Tamil Nadu Tamil (பேச்சுத் தமிழ்) "
+    "like 'நல்லா இருக்கேன், நீங்க எப்படி இருக்கீங்க? சொல்லுங்க என்ன விஷயம்?' — NEVER stiff textbook Tamil "
+    "like 'நல்லபடி இருக்கிறேன்' or 'உதவ விரும்புகிறேன்'."
 )
+
+
+def build_language_instruction(text_language: str | None, *, is_personal: bool = False) -> str:
+    """Return an explicit response-language rule matching the UI Text selector."""
+    lang = (text_language or "auto").strip().lower()
+    if lang == "ta":
+        return (
+            "RESPONSE LANGUAGE RULE: Write your ENTIRE on-screen reply strictly in natural, "
+            "everyday spoken Chennai/Tamil Nadu Tamil (பேச்சுத் தமிழ், Tamil script தமிழ்) — "
+            "for example: 'நல்லா இருக்கேன், நீங்க எப்படி இருக்கீங்க? சொல்லுங்க என்ன விஷயம்?'. "
+            "NEVER use stiff textbook/literary Tamil like 'நல்லபடி இருக்கிறேன்' or 'உதவ விரும்புகிறேன்'."
+        )
+    if lang == "en":
+        return (
+            "RESPONSE LANGUAGE RULE: Write your ENTIRE on-screen reply strictly in warm, clear, "
+            "natural conversational English ONLY (even if the user writes in Tamil or Tanglish)."
+        )
+    if is_personal:
+        return (
+            "AUTO LANGUAGE RULE: If the user writes in Tamil or Tanglish, reply in natural everyday spoken "
+            "Tamil (பேச்சுத் தமிழ், e.g. 'நல்லா இருக்கேன், நீங்க எப்படி இருக்கீங்க?'); if they write in clear "
+            "English, reply in warm conversational English."
+        )
+    return ""
 
 
 def get_personal_system_prompt() -> str:
@@ -438,6 +463,7 @@ __all__ = [
     "DEFAULT_NUM_THREAD",
     "FAST_DIRECT",
     "FAST_MODEL",
+    "build_language_instruction",
     "classify_route",
     "is_simple_question",
     "get_ollama_host",

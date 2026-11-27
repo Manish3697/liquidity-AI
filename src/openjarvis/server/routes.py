@@ -286,6 +286,56 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                 exc_info=True,
             )
 
+    # Query persistent cross-chat long-term memory (<= 1,100 chars for num_ctx=4096 safety)
+    # and apply optional Text Language instructions across FAST_DIRECT, Personal, and AGENTIC_DEEP.
+    cross_chat_memory = ""
+    raw_query_for_memory = ""
+    for m in reversed(request_body.messages):
+        if m.role == "user" and m.content:
+            raw_query_for_memory = m.content
+            break
+    if raw_query_for_memory:
+        try:
+            from openjarvis.core.personal_memory import recall_relevant_memories
+
+            cross_chat_memory = recall_relevant_memories(
+                raw_query_for_memory,
+                max_chars=1100,
+            )
+        except Exception:
+            logging.getLogger("openjarvis.server").debug(
+                "Cross-chat memory recall failed",
+                exc_info=True,
+            )
+
+    try:
+        from openjarvis.core.fast_router import build_language_instruction
+
+        lang_rule = build_language_instruction(
+            getattr(request_body, "text_language", "auto"),
+            is_personal=is_personal_mode,
+        )
+    except Exception:
+        lang_rule = ""
+
+    supplemental_parts = [p for p in (cross_chat_memory, lang_rule) if p]
+    if supplemental_parts and request_body.messages:
+        from openjarvis.server.models import ChatMessage
+
+        supplemental_block = "\n\n".join(supplemental_parts)
+        if request_body.messages[0].role == "system":
+            existing_sys = (request_body.messages[0].content or "").strip()
+            if cross_chat_memory and cross_chat_memory not in existing_sys:
+                request_body.messages[0].content = (
+                    f"{existing_sys}\n\n{supplemental_block}".strip()
+                    if existing_sys
+                    else supplemental_block
+                )
+        else:
+            request_body.messages.insert(
+                0, ChatMessage(role="system", content=supplemental_block)
+            )
+
     # Run complexity analysis on the last user message
     complexity_info = None
     query_text_for_complexity = ""
@@ -560,13 +610,15 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
             app_config=config,
         )
 
-    # Hand the completed exchange to the background memory service.
+    # Hand the completed exchange to the background memory services.
     _remember_exchange(
         getattr(request.app.state, "memory_service", None),
         query_text_for_complexity,
         response,
         bus=getattr(request.app.state, "bus", None),
         source="server.chat",
+        chat_id=getattr(request_body, "chat_id", None),
+        mode=getattr(request_body, "mode", None) or "work",
     )
     return response
 
@@ -587,10 +639,26 @@ def _record_completed_exchange(
     *,
     bus=None,
     source: str = "server.chat",
+    chat_id: str | None = None,
+    mode: str = "work",
 ) -> None:
     """Publish or submit a completed exchange without blocking a reply."""
     if not user_text:
         return
+    try:
+        from openjarvis.core.personal_memory import record_exchange_async
+
+        record_exchange_async(
+            user_text,
+            assistant_text,
+            chat_id=chat_id,
+            mode=mode or "work",
+        )
+    except Exception:
+        logging.getLogger("openjarvis.server").debug(
+            "Cross-chat personal_memory submit failed",
+            exc_info=True,
+        )
     try:
         if bus is not None:
             from openjarvis.memory import publish_completed_exchange
@@ -617,6 +685,8 @@ def _remember_exchange(
     *,
     bus=None,
     source: str = "server.chat",
+    chat_id: str | None = None,
+    mode: str = "work",
 ) -> None:
     """Record a completed non-streaming exchange."""
     _record_completed_exchange(
@@ -625,6 +695,8 @@ def _remember_exchange(
         _response_content(response),
         bus=bus,
         source=source,
+        chat_id=chat_id,
+        mode=mode,
     )
 
 
@@ -846,6 +918,25 @@ def _get_agent_model_lock(agent: Any) -> threading.Lock:
         return lock
 
 
+def _build_fast_system_prompt(req: ChatCompletionRequest, is_personal: bool) -> str | None:
+    """Assemble base persona + cross-chat memory + Text language instruction cleanly."""
+    from openjarvis.core.fast_router import DEFAULT_FAST_SYSTEM_PROMPT, get_personal_system_prompt
+
+    extra_sys = ""
+    if req.messages and req.messages[0].role == "system":
+        extra_sys = (req.messages[0].content or "").strip()
+
+    if is_personal:
+        base = get_personal_system_prompt()
+        if extra_sys and extra_sys != base:
+            return f"{base}\n\n{extra_sys}"
+        return base
+
+    if extra_sys:
+        return f"{DEFAULT_FAST_SYSTEM_PROMPT}\n\n{extra_sys}"
+    return None
+
+
 async def _handle_fast_direct(
     req: ChatCompletionRequest,
     ollama_host: str,
@@ -856,11 +947,7 @@ async def _handle_fast_direct(
     complexity_info=None,
 ) -> ChatCompletionResponse:
     """Handle a simple question directly through Ollama with think: false."""
-    from openjarvis.core.fast_router import (
-        FAST_MODEL,
-        generate_fast_reply,
-        get_personal_system_prompt,
-    )
+    from openjarvis.core.fast_router import FAST_MODEL, generate_fast_reply
     from openjarvis.server.models import (
         ChatCompletionResponse,
         Choice,
@@ -884,7 +971,7 @@ async def _handle_fast_direct(
         temperature=req.temperature if req.temperature is not None else 0.7,
         max_tokens=req.max_tokens if req.max_tokens is not None else 1024,
         think=bool(req.deep_search) and not is_personal,
-        system_prompt=get_personal_system_prompt() if is_personal else None,
+        system_prompt=_build_fast_system_prompt(req, is_personal),
     )
 
     if content:
@@ -894,6 +981,8 @@ async def _handle_fast_direct(
             content,
             bus=bus,
             source="server.chat.fast_direct",
+            chat_id=getattr(req, "chat_id", None),
+            mode=req.mode or "work",
         )
 
     choice_msg = ChoiceMessage(role="assistant", content=content)
@@ -921,11 +1010,7 @@ async def _handle_fast_stream(
     """Stream a simple question directly from Ollama with think: false."""
     import json as _json
 
-    from openjarvis.core.fast_router import (
-        FAST_MODEL,
-        get_personal_system_prompt,
-        stream_fast_reply,
-    )
+    from openjarvis.core.fast_router import FAST_MODEL, stream_fast_reply
     from openjarvis.server.models import (
         ChatCompletionChunk,
         DeltaMessage,
@@ -941,6 +1026,8 @@ async def _handle_fast_stream(
         if m.role == "user" and m.content:
             query_text = m.content
             break
+
+    fast_system_prompt = _build_fast_system_prompt(req, is_personal)
 
     async def generate():
         first_chunk = ChatCompletionChunk(
@@ -959,7 +1046,7 @@ async def _handle_fast_stream(
                 temperature=req.temperature if req.temperature is not None else 0.7,
                 max_tokens=req.max_tokens if req.max_tokens is not None else 1024,
                 think=bool(req.deep_search) and not is_personal,
-                system_prompt=get_personal_system_prompt() if is_personal else None,
+                system_prompt=fast_system_prompt,
             ):
                 full_content += token
                 chunk = ChatCompletionChunk(
@@ -1008,6 +1095,8 @@ async def _handle_fast_stream(
                 full_content,
                 bus=bus,
                 source="server.chat.fast_stream",
+                chat_id=getattr(req, "chat_id", None),
+                mode=req.mode or "work",
             )
         yield "data: [DONE]\n\n"
 
@@ -1629,6 +1718,8 @@ async def _handle_agent_stream(
             content,
             bus=bus,
             source="server.chat.stream",
+            chat_id=getattr(req, "chat_id", None),
+            mode=req.mode or "work",
         )
         yield "data: [DONE]\n\n"
 

@@ -17,6 +17,7 @@ import {
   Loader2,
   ScrollText,
   Database,
+  Brain,
 } from 'lucide-react';
 import { ConversationList } from './ConversationList';
 import { useAppStore } from '../../lib/store';
@@ -193,6 +194,18 @@ export function Sidebar() {
 
           {/* Bottom nav */}
           <nav className="px-2 pb-3 pt-2 flex flex-col gap-0.5" style={{ borderTop: '1px solid var(--color-border)' }}>
+            <button
+              type="button"
+              data-testid="sidebar-memory-btn"
+              onClick={() => useAppStore.getState().setMemoryModalOpen(true)}
+              className="relative flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-colors w-full text-left cursor-pointer"
+              style={{ color: 'var(--color-text-secondary)' }}
+              onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--color-bg-secondary)')}
+              onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+            >
+              <Brain size={16} />
+              Saved Memory
+            </button>
             {navItems.map((item) => {
               const isActive = location.pathname === item.path;
               return (

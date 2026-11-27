@@ -7,8 +7,25 @@ import { LiveHud } from '../Hud/LiveHud';
 import { useAppStore } from '../../lib/store';
 import { shouldAutoplayFinishedReply, useTtsStore } from '../../lib/tts';
 import { stripThinkTags } from '../../lib/message-text';
-import { Sparkles, PanelRightOpen, PanelRightClose, Database, MessageSquare, Orbit, X, Briefcase, Heart } from 'lucide-react';
+import {
+  Sparkles,
+  PanelRightOpen,
+  PanelRightClose,
+  Database,
+  MessageSquare,
+  Orbit,
+  X,
+  Briefcase,
+  Heart,
+  Brain,
+  Share2,
+  FileText,
+  FileSpreadsheet,
+  Image as ImageIcon,
+} from 'lucide-react';
+import { toast } from 'sonner';
 import { listConnectors } from '../../lib/connectors-api';
+import { downloadChatExport, downloadChatScreenshotPng } from '../../lib/export-chat';
 
 function getGreeting(): string {
   const hour = new Date().getHours();
@@ -27,6 +44,11 @@ export function ChatArea() {
   const setViewMode = useAppStore((s) => s.setViewMode);
   const sessionMode = useAppStore((s) => s.sessionMode);
   const setSessionMode = useAppStore((s) => s.setSessionMode);
+  const conversations = useAppStore((s) => s.conversations);
+  const setMemoryModalOpen = useAppStore((s) => s.setMemoryModalOpen);
+  const [shareMenuOpen, setShareMenuOpen] = useState(false);
+  const chatViewportRef = useRef<HTMLDivElement>(null);
+  const shareMenuRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
   const listRef = useRef<HTMLDivElement>(null);
   const shouldAutoScroll = useRef(true);
@@ -133,12 +155,54 @@ export function ChatArea() {
     }
   };
 
+  useEffect(() => {
+    if (!shareMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (shareMenuRef.current && !shareMenuRef.current.contains(e.target as Node)) {
+        setShareMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [shareMenuOpen]);
+
+  const activeConv = conversations.find((c) => c.id === activeId);
+  const exportTitle = activeConv?.title || (sessionMode === 'personal' ? 'Liquidity Companion Chat' : 'Liquidity AI Chat');
+
+  const handleShareExport = async (kind: 'txt' | 'pdf' | 'docx' | 'png') => {
+    setShareMenuOpen(false);
+    if (messages.length === 0) {
+      toast.info('Start a conversation before exporting');
+      return;
+    }
+    try {
+      if (kind === 'png') {
+        await downloadChatScreenshotPng({
+          title: exportTitle,
+          mode: sessionMode,
+          messages,
+          containerEl: chatViewportRef.current,
+        });
+        toast.success('Saved PNG snapshot');
+      } else {
+        await downloadChatExport(kind, {
+          title: exportTitle,
+          mode: sessionMode,
+          messages,
+        });
+        toast.success(`Exported chat as .${kind}`);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : `Failed to export .${kind}`);
+    }
+  };
+
   const isEmpty = messages.length === 0 && !isCurrentChatStreaming;
 
   const PanelIcon = systemPanelOpen ? PanelRightClose : PanelRightOpen;
 
   return (
-    <div className="flex flex-col h-full overflow-hidden">
+    <div ref={chatViewportRef} className="flex flex-col h-full overflow-hidden">
       {/* Top Toggle Bar */}
       <div
         className={`flex flex-wrap items-center justify-between gap-2 py-1.5 shrink-0 border-b border-[var(--color-border-subtle)] ${
@@ -217,15 +281,99 @@ export function ChatArea() {
           </div>
         </div>
 
-        {/* System panel toggle button */}
-        <button
-          onClick={toggleSystemPanel}
-          className="p-1.5 rounded-md transition-colors cursor-pointer"
-          style={{ color: 'var(--color-text-tertiary)' }}
-          title={`${systemPanelOpen ? 'Hide' : 'Show'} system panel (${navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'}+I)`}
-        >
-          <PanelIcon size={16} />
-        </button>
+        {/* Right header actions: Memory viewer + Share export + System panel */}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="open-memory-btn"
+            onClick={() => setMemoryModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer"
+            style={{
+              background: 'var(--color-bg-secondary)',
+              border: '1px solid var(--color-border)',
+              color: 'var(--color-text-secondary)',
+            }}
+            title="View and manage saved cross-chat memories"
+          >
+            <Brain size={13} />
+            <span>Memory</span>
+          </button>
+
+          <div ref={shareMenuRef} className="relative">
+            <button
+              type="button"
+              data-testid="share-chat-btn"
+              onClick={() => setShareMenuOpen((o) => !o)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer"
+              style={{
+                background: shareMenuOpen ? 'var(--color-accent-subtle)' : 'var(--color-bg-secondary)',
+                border: shareMenuOpen ? '1px solid var(--color-accent)' : '1px solid var(--color-border)',
+                color: shareMenuOpen ? 'var(--color-accent)' : 'var(--color-text-secondary)',
+              }}
+              title="Share / Export conversation (.txt, .pdf, .docx, .png)"
+            >
+              <Share2 size={13} />
+              <span>Share</span>
+            </button>
+            {shareMenuOpen && (
+              <div
+                data-testid="share-export-menu"
+                className="absolute right-0 top-full mt-1.5 w-48 rounded-xl p-1.5 shadow-2xl z-50"
+                style={{
+                  background: 'var(--color-bg)',
+                  border: '1px solid var(--color-border)',
+                  color: 'var(--color-text)',
+                }}
+              >
+                <button
+                  type="button"
+                  data-testid="export-txt-btn"
+                  onClick={() => void handleShareExport('txt')}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs hover:bg-[var(--color-bg-secondary)] cursor-pointer text-left"
+                >
+                  <FileText size={13} />
+                  <span>Export .txt</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="export-pdf-btn"
+                  onClick={() => void handleShareExport('pdf')}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs hover:bg-[var(--color-bg-secondary)] cursor-pointer text-left"
+                >
+                  <FileText size={13} />
+                  <span>Export .pdf</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="export-docx-btn"
+                  onClick={() => void handleShareExport('docx')}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs hover:bg-[var(--color-bg-secondary)] cursor-pointer text-left"
+                >
+                  <FileSpreadsheet size={13} />
+                  <span>Export .docx (Word)</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="export-png-btn"
+                  onClick={() => void handleShareExport('png')}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs hover:bg-[var(--color-bg-secondary)] cursor-pointer text-left"
+                >
+                  <ImageIcon size={13} />
+                  <span>Save PNG Screenshot</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <button
+            onClick={toggleSystemPanel}
+            className="p-1.5 rounded-md transition-colors cursor-pointer"
+            style={{ color: 'var(--color-text-tertiary)' }}
+            title={`${systemPanelOpen ? 'Hide' : 'Show'} system panel (${navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'}+I)`}
+          >
+            <PanelIcon size={16} />
+          </button>
+        </div>
       </div>
 
       {viewMode === 'hud' ? (

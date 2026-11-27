@@ -210,6 +210,7 @@ interface AppState {
   importOverlayConversation: () => Promise<void>;
   startNewSession: () => void;
   createConversation: (model?: string) => string;
+  branchConversation: (sourceConvId: string | null, upToMessageId: string) => string | null;
   selectConversation: (id: string) => void;
   deleteConversation: (id: string) => void;
   loadMessages: (conversationId: string | null) => void;
@@ -267,6 +268,12 @@ interface AppState {
   setAgenticMode: (enabled: boolean) => void;
   deepSearch: boolean;
   setDeepSearch: (enabled: boolean) => void;
+  textLanguage: 'auto' | 'en' | 'ta';
+  setTextLanguage: (lang: 'auto' | 'en' | 'ta') => void;
+  speechLanguage: 'auto' | 'ta' | 'en';
+  setSpeechLanguage: (lang: 'auto' | 'ta' | 'en') => void;
+  memoryModalOpen: boolean;
+  setMemoryModalOpen: (open: boolean) => void;
 
   // Data sources (cached between visits to avoid empty-state flicker)
   cachedConnectors: CachedConnector[] | null;
@@ -335,6 +342,9 @@ export const useAppStore = create<AppState>((set, get) => {
     webSearch: safeStorageGet('liquidity-web-search') !== 'false',
     agenticMode: safeStorageGet('liquidity-agentic-mode') !== 'false',
     deepSearch: safeStorageGet('liquidity-deep-search') === 'true',
+    textLanguage: ((safeStorageGet('liquidity-text-language') as 'auto' | 'en' | 'ta') || 'auto'),
+    speechLanguage: ((safeStorageGet('liquidity-speech-language') as 'auto' | 'ta' | 'en') || 'auto'),
+    memoryModalOpen: false,
 
     optInEnabled: false,
     optInDisplayName: '',
@@ -425,6 +435,45 @@ export const useAppStore = create<AppState>((set, get) => {
         ),
         activeId: conv.id,
         messages: [],
+      });
+      return conv.id;
+    },
+
+    branchConversation: (sourceConvId: string | null, upToMessageId: string) => {
+      const store = loadConversations();
+      const sourceMsgs =
+        (sourceConvId && store.conversations[sourceConvId]?.messages) || get().messages;
+      const targetIdx = sourceMsgs.findIndex((m) => m.id === upToMessageId);
+      const slice = targetIdx >= 0 ? sourceMsgs.slice(0, targetIdx + 1) : sourceMsgs;
+      if (slice.length === 0) return null;
+
+      const sourceConv = sourceConvId ? store.conversations[sourceConvId] : undefined;
+      const clonedMessages: ChatMessage[] = slice.map((m) => ({
+        ...m,
+        id: generateId(),
+      }));
+      const baseTitle =
+        sourceConv?.title ||
+        slice.find((m) => m.role === 'user')?.content?.slice(0, 32) ||
+        'Chat';
+      const conv: Conversation = {
+        id: generateId(),
+        title: `Branch: ${baseTitle}`.slice(0, 56),
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        model: sourceConv?.model || get().selectedModel || 'qwen3:8b',
+        mode: sourceConv?.mode || get().sessionMode,
+        messages: clonedMessages,
+      };
+      store.conversations[conv.id] = conv;
+      store.activeId = conv.id;
+      saveConversations(store);
+      set({
+        conversations: Object.values(store.conversations).sort(
+          (a, b) => b.updatedAt - a.updatedAt,
+        ),
+        activeId: conv.id,
+        messages: conv.messages,
       });
       return conv.id;
     },
@@ -673,6 +722,15 @@ export const useAppStore = create<AppState>((set, get) => {
       } catch {}
       set({ deepSearch: enabled });
     },
+    setTextLanguage: (lang: 'auto' | 'en' | 'ta') => {
+      safeStorageSet('liquidity-text-language', lang);
+      set({ textLanguage: lang });
+    },
+    setSpeechLanguage: (lang: 'auto' | 'ta' | 'en') => {
+      safeStorageSet('liquidity-speech-language', lang);
+      set({ speechLanguage: lang });
+    },
+    setMemoryModalOpen: (open: boolean) => set({ memoryModalOpen: open }),
 
     // ── Agents ─────────────────────────────────────────────────────
 

@@ -5,6 +5,7 @@ import { toSpeakableText } from './message-text';
 export type TtsState = 'idle' | 'loading' | 'speaking';
 
 export type VoiceProfile = 'default' | 'personal_female';
+export type SpeechLanguagePref = 'auto' | 'ta' | 'en';
 
 export interface TtsStore {
   state: TtsState;
@@ -18,7 +19,9 @@ export interface TtsStore {
   /** Last message spoken by autoplay, so a re-render never repeats it. */
   autoSpokenId: string | null;
   voiceProfile: VoiceProfile;
+  speechLanguage: SpeechLanguagePref;
   setVoiceProfile: (profile: VoiceProfile) => void;
+  setSpeechLanguage: (lang: SpeechLanguagePref) => void;
   speak: (id: string, text: string) => Promise<void>;
   stop: () => void;
   ensureHealth: () => Promise<void>;
@@ -182,17 +185,32 @@ function filterThinkTagsFromDelta(delta: string): string {
   return output;
 }
 
+function resolveSpokenLanguage(
+  text: string,
+  profile: VoiceProfile,
+  pref: SpeechLanguagePref,
+): 'en' | 'ta' {
+  if (pref === 'ta') return 'ta';
+  if (pref === 'en') return 'en';
+  if (profile === 'personal_female' || /[\u0B80-\u0BFF]/.test(text)) {
+    return 'ta';
+  }
+  return 'en';
+}
+
 function enqueueSentence(text: string, currentToken: number): void {
   const clean = toSpeakableText(text);
   if (!clean || clean.length < 2) return;
 
   const ac = new AbortController();
-  const profile = useTtsStore.getState().voiceProfile;
+  const { voiceProfile: profile, speechLanguage: langPref } = useTtsStore.getState();
+  const spokenLanguage = resolveSpokenLanguage(clean, profile, langPref);
+  const usePersonalVoice = profile === 'personal_female' || spokenLanguage === 'ta';
   const blobPromise = synthesizeSpeech(
     clean,
-    profile === 'personal_female'
-      ? { signal: ac.signal, voiceProfile: profile, spokenLanguage: 'ta' }
-      : { signal: ac.signal },
+    usePersonalVoice
+      ? { signal: ac.signal, voiceProfile: 'personal_female', spokenLanguage }
+      : { signal: ac.signal, spokenLanguage },
   ).catch((err) => {
     if (err instanceof DOMException && err.name === 'AbortError') return null;
     if (err instanceof Error && err.name === 'AbortError') return null;
@@ -273,8 +291,10 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
   available: null,
   autoSpokenId: null,
   voiceProfile: 'default',
+  speechLanguage: 'auto',
 
   setVoiceProfile: (voiceProfile: VoiceProfile) => set({ voiceProfile }),
+  setSpeechLanguage: (speechLanguage: SpeechLanguagePref) => set({ speechLanguage }),
 
   ensureHealth: () => {
     if (healthProbe) return healthProbe;
@@ -358,12 +378,14 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
     controller = ac;
 
     try {
-      const profile = get().voiceProfile;
+      const { voiceProfile: profile, speechLanguage: langPref } = get();
+      const spokenLanguage = resolveSpokenLanguage(trimmed, profile, langPref);
+      const usePersonalVoice = profile === 'personal_female' || spokenLanguage === 'ta';
       const blob = await synthesizeSpeech(
         trimmed,
-        profile === 'personal_female'
-          ? { signal: ac.signal, voiceProfile: profile, spokenLanguage: 'ta' }
-          : { signal: ac.signal },
+        usePersonalVoice
+          ? { signal: ac.signal, voiceProfile: 'personal_female', spokenLanguage }
+          : { signal: ac.signal, spokenLanguage },
       );
       if (mine !== token) return;
 

@@ -18,6 +18,9 @@ export interface ChatRequest {
   attachments?: AttachmentPayload[];
   route_mode?: RouteMode;
   mode?: SessionMode;
+  chat_id?: string;
+  text_language?: 'auto' | 'en' | 'ta';
+  speech_language?: 'auto' | 'ta' | 'en';
   web_search?: boolean;
   agentic_mode?: boolean;
   deep_search?: boolean;

@@ -2291,15 +2291,15 @@ class TestContextTrimAndStreamingRefusalRecovery:
         assert resp.status_code == 200
         assert agent.run.call_count == 0
         assert captured["think"] is False
-        # Verify English-only companion instruction in prompt
-        assert "ALWAYS respond in warm, natural, caring conversational English ONLY" in (captured["system_prompt"] or "") or "conversational English ONLY" in (captured["system_prompt"] or "")
+        # Verify colloquial spoken Tamil + warm companion instruction in prompt
+        assert "பேச்சுத் தமிழ்" in (captured["system_prompt"] or "") or "நல்லா இருக்கேன்" in (captured["system_prompt"] or "")
         assert "வணக்கம்" in resp.json()["choices"][0]["message"]["content"]
 
-        # Verify PallaviNeural (-4%, +3Hz) for Tamil vs NeerjaNeural (-3%, +2Hz) for English
+        # Verify PallaviNeural (-2%, +1Hz) for Tamil vs NeerjaNeural (-2%, +1Hz) for English
         v_ta, r_ta, p_ta = offline_audio._select_personal_female_edge_voice("எப்படி இருக்கீங்க?")
         v_en, r_en, p_en = offline_audio._select_personal_female_edge_voice("How was your day?")
-        assert (v_ta, r_ta, p_ta) == ("ta-IN-PallaviNeural", "-4%", "+3Hz")
-        assert (v_en, r_en, p_en) == ("en-IN-NeerjaNeural", "-3%", "+2Hz")
+        assert (v_ta, r_ta, p_ta) == ("ta-IN-PallaviNeural", "-2%", "+1Hz")
+        assert (v_en, r_en, p_en) == ("en-IN-NeerjaNeural", "-2%", "+1Hz")
 
         # Verify /v1/audio/speech returns clean audio/mpeg when Edge-TTS personal_female runs
         called_args = []
