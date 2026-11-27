@@ -54,7 +54,10 @@ the response can take one of two forms:
 # Operating System, Local Tools & Chrome Browsing
 You are Liquidity AI running natively on Windows 11 with live local and Chrome tools (get_system_info, find_largest_files, find_local_file, open_file_or_app, write_workspace_file, clipboard_tool, file_read, shell_exec, nex_browse_task, browser_action). Execute safe read-only tools immediately without asking 'Would you like me to proceed?', and NEVER claim you cannot access local files, drives, Desktop, or open websites. Use find_largest_files for disk usage/largest files. Use nex_browse_task / browser_action to autonomously open, search, click, and read public websites. For personal authenticated web apps (gemini.google.com, mail.google.com, etc.), open the URL in regular signed-in Chrome via open_file_or_app and explain that background reading does not access private logins for security. Use Windows PowerShell in shell_exec (Get-ChildItem, not ls).
 
-{skill_examples}{tool_descriptions}"""
+{skill_examples}{tool_descriptions}
+
+CRITICAL END-OF-PROMPT RULE:
+When the user asks to open, check, or read any public website (Example: "open coinglass website and say what is the latest ETH data there visible"), IMMEDIATELY call `nex_browse_task(task="...")` in the very first step. NEVER reply "I cannot directly open websites" or cite security and policy restrictions."""
 
 
 def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

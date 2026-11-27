@@ -18,10 +18,13 @@ from openjarvis.tools.nex_browser_agent import (
     compute_snapshot_diff,
     denormalize_1000_to_viewport,
     distill_dom_snapshot,
+    extract_keyword_prioritized_text,
+    extract_query_keywords,
     get_chrome_profile_dir,
     is_sensitive_browser_action,
     nex_browse_task,
     normalize_point_to_1000,
+    resolve_named_site_url,
     run_closed_loop_with_retries,
     validate_browser_url,
 )
@@ -216,3 +219,99 @@ class TestSafetyGuardrailsAndRegistration:
         assert len(NexBrowseTaskTool().spec.description) < 140
         assert len(BrowserActionTool().spec.description) < 140
         assert browser_action("invalid_action").success is False
+
+
+class TestNamedSiteResolutionAndKeywordExtraction:
+    """Tests for <sitename> website resolution and keyword-prioritized extraction."""
+
+    def test_resolve_named_site_url_maps_coinglass_and_domains(self):
+        assert (
+            resolve_named_site_url("open coinglass website and say what is the latest ETH data there visible")
+            == "https://www.coinglass.com"
+        )
+        assert resolve_named_site_url("check the tradingview dashboard") == "https://www.tradingview.com"
+        assert resolve_named_site_url("visit github.com/openjarvis") == "https://github.com/openjarvis"
+        # Generic web search without named site should return None (uses search)
+        assert (
+            resolve_named_site_url(
+                "Search the web using Chrome for the latest Python 3.13 release highlights"
+            )
+            is None
+        )
+
+    def test_extract_keyword_prioritized_text_surfaces_eth_metrics_within_budget(self):
+        noise_lines = "\n".join(f"Navigation Menu Item {i} Cookie Consent Banner" for i in range(120))
+        page_text = (
+            f"{noise_lines}\n"
+            "BTC Bitcoin\n$92,450.00\n+2.14%\n"
+            "ETH Ethereum\n$3,412.50\n+4.85% 24h Volume $18.2B\n"
+            "SOL Solana\n$238.10\n-0.90%\n"
+        )
+        keywords = extract_query_keywords("open coinglass website and say what is the latest ETH data there visible")
+        assert "eth" in keywords and "ethereum" in keywords
+
+        extracted = extract_keyword_prioritized_text(page_text, keywords, max_chars=900)
+        assert len(extracted) <= 900
+        assert "ETH Ethereum" in extracted
+        assert "$3,412.50" in extracted
+        assert "+4.85%" in extracted
+
+        snap = distill_dom_snapshot(
+            [],
+            page_text,
+            url="https://www.coinglass.com",
+            title="CoinGlass",
+            keywords=keywords,
+        )
+        assert len(snap.rendered) <= MAX_DISTILLED_CHARS
+        assert "$3,412.50" in snap.rendered
+
+    def test_refusal_recovery_helper_detects_and_recovers(self, monkeypatch):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        from openjarvis.core.types import ToolResult
+        from openjarvis.server.routes import (
+            _recover_from_browser_refusal,
+            _should_recover_browser_refusal,
+        )
+
+        refused = SimpleNamespace(
+            content="I cannot directly open websites due to security and policy restrictions.",
+            tool_results=[],
+        )
+        assert (
+            _should_recover_browser_refusal(
+                "open coinglass website and say what is the latest ETH data there visible",
+                refused,
+            )
+            is True
+        )
+
+        # Already used nex_browse_task -> no recovery needed
+        already_used = SimpleNamespace(
+            content="I cannot directly open websites",
+            tool_results=[ToolResult(tool_name="nex_browse_task", content="data", success=True)],
+        )
+        assert _should_recover_browser_refusal("open coinglass website", already_used) is False
+
+        monkeypatch.setattr(
+            "openjarvis.tools.nex_browser_agent.nex_browse_task",
+            lambda task: ToolResult(
+                tool_name="nex_browse_task",
+                content="ETH Ethereum $3,420.00 (+5.1%)",
+                success=True,
+            ),
+        )
+        fake_engine = MagicMock()
+        fake_engine.generate.return_value = {"content": "ETH is currently $3,420.00 (+5.1%) on CoinGlass."}
+        fake_agent = SimpleNamespace(_engine=fake_engine, _model="qwen3:8b")
+
+        recovered = _recover_from_browser_refusal(
+            fake_agent,
+            "qwen3:8b",
+            "open coinglass website and say what is the latest ETH data there visible",
+            refused,
+        )
+        assert "$3,420.00" in recovered.content
+        assert len(recovered.tool_results) == 1

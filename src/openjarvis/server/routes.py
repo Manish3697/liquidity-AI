@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 import uuid
 import weakref
@@ -876,6 +877,101 @@ async def _handle_fast_stream(
     )
 
 
+def _should_recover_browser_refusal(input_text: str, result: Any) -> bool:
+    """Detect false website-opening refusals when no browser tool ran."""
+    if not input_text or not isinstance(input_text, str):
+        return False
+    reply = (getattr(result, "content", "") or "").strip()
+    if not reply:
+        return False
+
+    browser_tools_used = {
+        getattr(tr, "tool_name", "")
+        for tr in (getattr(result, "tool_results", None) or [])
+    }
+    if browser_tools_used & {"nex_browse_task", "browser_action", "open_file_or_app", "web_search"}:
+        return False
+
+    from openjarvis.tools.nex_browser_agent import resolve_named_site_url
+
+    looks_like_web_prompt = resolve_named_site_url(input_text) is not None or bool(
+        re.search(
+            r"\b(?:website|site|webpage|web\s*page|url|https?://|www\.|browse)\b",
+            input_text,
+            re.IGNORECASE,
+        )
+    )
+    if not looks_like_web_prompt:
+        return False
+
+    refusal_pat = re.compile(
+        r"(cannot\s+(?:directly\s+)?(?:open|access|browse|read|visit)\s+(?:external\s+|public\s+)?(?:websites?|web\s*pages?|urls?|sites?|the\s+web)"
+        r"|can't\s+(?:directly\s+)?(?:open|access|browse|read|visit)\s+(?:external\s+)?(?:websites?|web\s*pages?|urls?|sites?)"
+        r"|unable\s+to\s+(?:directly\s+)?(?:open|access|browse|read|visit)\s+(?:external\s+)?(?:websites?|web\s*pages?|urls?|sites?|the\s+web)"
+        r"|due\s+to\s+security\s+and\s+policy\s+restrictions"
+        r"|don't\s+have\s+(?:direct\s+)?access\s+to\s+(?:open\s+)?(?:websites?|the\s+internet|a\s+web\s+browser)"
+        r"|do\s+not\s+have\s+(?:the\s+ability\s+to|direct\s+access\s+to)\s+(?:open|browse|access)\s+(?:websites?|external\s+sites?))",
+        re.IGNORECASE,
+    )
+    return bool(refusal_pat.search(reply))
+
+
+def _recover_from_browser_refusal(agent: Any, model: str, input_text: str, result: Any) -> Any:
+    """Execute nex_browse_task and summarize with qwen3:8b when agent falsely refuses web browsing."""
+    from openjarvis.core.types import Message, Role, ToolResult
+    from openjarvis.tools.nex_browser_agent import nex_browse_task
+
+    browse_res = nex_browse_task(task=input_text)
+    if not browse_res.success or not browse_res.content:
+        return result
+
+    existing_results = list(getattr(result, "tool_results", None) or [])
+    existing_results.append(browse_res)
+
+    summary_messages = [
+        Message(
+            role=Role.SYSTEM,
+            content=(
+                "You are Liquidity AI. Using ONLY the live webpage data extracted below from Chrome, "
+                "directly answer the user's question accurately and concisely without any refusal."
+            ),
+        ),
+        Message(
+            role=Role.USER,
+            content=(
+                f"User Request: {input_text}\n\n"
+                f"Live Extracted Webpage Content:\n{browse_res.content}"
+            ),
+        ),
+    ]
+    engine = getattr(agent, "_engine", None)
+    target_model = model or getattr(agent, "_model", "") or "qwen3:8b"
+    if engine is not None:
+        try:
+            gen = engine.generate(
+                summary_messages,
+                model=target_model,
+                temperature=0.3,
+                max_tokens=1024,
+                think=False,
+                num_ctx=4096,
+            )
+            recovered_text = (gen.get("content") or "").strip()
+            if recovered_text:
+                result.content = recovered_text
+                result.tool_results = existing_results
+                return result
+        except Exception:
+            logging.getLogger("openjarvis.server").debug(
+                "Browser refusal recovery engine synthesis failed",
+                exc_info=True,
+            )
+
+    result.content = browse_res.content
+    result.tool_results = existing_results
+    return result
+
+
 def _handle_agent(
     agent,
     model: str,
@@ -917,7 +1013,11 @@ def _handle_agent(
             "browser_action to open, search, click, and read public websites autonomously; "
             "for personal authenticated web apps (gemini.google.com, mail.google.com, etc.), "
             "open the URL via open_file_or_app in the user's signed-in Chrome and explain "
-            "automated reading stays isolated from private logins for security."
+            "automated reading stays isolated from private logins for security.\n\n"
+            "CRITICAL END-OF-PROMPT RULE: When the user asks to open or read ANY public "
+            "website (e.g., 'open coinglass website and say what is the latest ETH data "
+            "there visible'), IMMEDIATELY call `nex_browse_task` right now — NEVER output "
+            "'I cannot directly open websites' or 'due to security and policy restrictions'."
         )
         if not any(ps_reminder in (m.text or "") for m in ctx.conversation.messages):
             ctx.conversation.add(Message(role=Role.SYSTEM, content=ps_reminder))
@@ -943,6 +1043,9 @@ def _handle_agent(
                 result = agent.run(input_text, context=ctx)
         finally:
             agent._model = original_model
+
+    if _should_recover_browser_refusal(input_text, result):
+        result = _recover_from_browser_refusal(agent, model, input_text, result)
 
     usage = UsageInfo(
         prompt_tokens=result.metadata.get("prompt_tokens", 0),

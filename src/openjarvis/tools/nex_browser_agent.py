@@ -122,7 +122,7 @@ _DOM_EXTRACT_JS = """() => {
     viewport_w: vw,
     viewport_h: vh,
     elements,
-    page_text: rawText.slice(0, 12000),
+    page_text: rawText.slice(0, 28000),
     scroll_y: Math.round(window.scrollY || 0)
   };
 }"""
@@ -168,6 +168,228 @@ def denormalize_1000_to_viewport(
     w = max(1.0, float(width))
     h = max(1.0, float(height))
     return round((nx / 1000.0) * w, 1), round((ny / 1000.0) * h, 1)
+
+
+_NON_SITE_TOKENS: frozenset[str] = frozenset(
+    {
+        "the",
+        "a",
+        "an",
+        "my",
+        "this",
+        "that",
+        "web",
+        "internet",
+        "online",
+        "chrome",
+        "browser",
+        "google",
+        "local",
+        "file",
+        "files",
+        "folder",
+        "page",
+        "site",
+        "website",
+        "homepage",
+        "webpage",
+        "url",
+        "link",
+        "app",
+        "window",
+        "tab",
+        "search",
+        "latest",
+        "data",
+        "news",
+    }
+)
+
+_QUERY_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "open",
+        "visit",
+        "check",
+        "show",
+        "tell",
+        "say",
+        "what",
+        "is",
+        "are",
+        "the",
+        "a",
+        "an",
+        "and",
+        "or",
+        "there",
+        "visible",
+        "latest",
+        "current",
+        "data",
+        "page",
+        "site",
+        "website",
+        "homepage",
+        "chrome",
+        "browser",
+        "using",
+        "for",
+        "with",
+        "from",
+        "on",
+        "in",
+        "to",
+        "of",
+        "please",
+        "summarize",
+        "find",
+        "get",
+        "me",
+        "my",
+    }
+)
+
+_KEYWORD_ALIASES: Dict[str, Tuple[str, ...]] = {
+    "eth": ("ethereum",),
+    "ethereum": ("eth",),
+    "btc": ("bitcoin",),
+    "bitcoin": ("btc",),
+    "sol": ("solana",),
+}
+
+
+def resolve_named_site_url(task: str) -> Optional[str]:
+    """Resolve explicit domains or named site mentions (e.g. 'coinglass website') to https:// URLs."""
+    if not task or not isinstance(task, str):
+        return None
+    text = task.strip()
+    if not text:
+        return None
+
+    # 1. Explicit http(s):// or www. URL anywhere in the task
+    url_match = re.search(r"(https?://[^\s'\"<>]+|www\.[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+[^\s'\"<>]*)", text, re.IGNORECASE)
+    if url_match:
+        return validate_browser_url(url_match.group(1).rstrip(".,);"))
+
+    # 2. Explicit bare domain like coinglass.com, python.org, tradingview.com
+    domain_match = re.search(
+        r"\b([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.(?:com|org|net|io|ai|dev|co|info|edu|gov)(?:/[^\s'\"<>]*)?)\b",
+        text,
+        re.IGNORECASE,
+    )
+    if domain_match:
+        return validate_browser_url(domain_match.group(1).rstrip(".,);"))
+
+    # 3. '<sitename> website/site/homepage/dashboard'
+    site_noun = re.search(
+        r"\b([a-zA-Z][a-zA-Z0-9-]{1,40})\s+(?:website|site|web\s*page|homepage|portal|dashboard)\b",
+        text,
+        re.IGNORECASE,
+    )
+    if site_noun:
+        name = site_noun.group(1).lower()
+        if name not in _NON_SITE_TOKENS:
+            return f"https://www.{name}.com"
+
+    # 4. 'open/visit/check/go to <sitename>' before 'and/for/to' or end
+    verb_site = re.search(
+        r"\b(?:open|visit|go\s+to|browse|load)\s+(?:the\s+)?([a-zA-Z][a-zA-Z0-9-]{2,40})(?:\s+(?:and|for|to)\b|[,.!?\s]*$)",
+        text,
+        re.IGNORECASE,
+    )
+    if verb_site:
+        name = verb_site.group(1).lower()
+        if name not in _NON_SITE_TOKENS:
+            return f"https://www.{name}.com"
+
+    return None
+
+
+def extract_query_keywords(task: str) -> List[str]:
+    """Extract informative keywords (plus crypto/domain aliases) from a browse task."""
+    tokens = re.findall(r"[a-zA-Z0-9]+", (task or "").lower())
+    keywords: List[str] = []
+    seen: set[str] = set()
+    for tok in tokens:
+        if len(tok) < 2 or tok in _QUERY_STOPWORDS:
+            continue
+        for candidate in (tok, *_KEYWORD_ALIASES.get(tok, ())):
+            if candidate not in seen:
+                seen.add(candidate)
+                keywords.append(candidate)
+    return keywords[:12]
+
+
+def extract_keyword_prioritized_text(
+    page_text: str,
+    keywords: Sequence[str],
+    max_chars: int,
+) -> str:
+    """Prioritize visible rows/blocks matching query keywords or metrics within *max_chars*."""
+    raw = (page_text or "").strip()
+    if not raw:
+        return ""
+
+    norm_keys = [k.strip().lower() for k in keywords if k and k.strip()]
+    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in raw.splitlines()]
+    lines = [ln for ln in lines if ln]
+
+    if not norm_keys or len(lines) <= 1:
+        compact = re.sub(r"\s+", " ", raw).strip()
+        return compact[:max_chars] + ("..." if len(compact) > max_chars else "")
+
+    metric_pattern = re.compile(r"([$€£]\s*\d|\d+(?:\.\d+)?%|\b\d{1,3}(?:,\d{3})+(?:\.\d+)?\b)")
+    priority_blocks: List[str] = []
+    seen_idx: set[int] = set()
+
+    for idx, line in enumerate(lines):
+        low = line.lower()
+        if any(k in low for k in norm_keys):
+            # Include keyword line plus up to 7 adjacent cells (price, 24h%, volume, OI, liq)
+            start = max(0, idx - 1)
+            end = min(len(lines), idx + 8)
+            chunk_parts: List[str] = []
+            for j in range(start, end):
+                if j in seen_idx:
+                    continue
+                if (
+                    j == idx
+                    or (j > idx and metric_pattern.search(lines[j]))
+                    or any(k in lines[j].lower() for k in norm_keys)
+                ):
+                    seen_idx.add(j)
+                    chunk_parts.append(lines[j])
+            if chunk_parts:
+                priority_blocks.append(" | ".join(chunk_parts))
+
+    # Build output cleanly inside max_chars: PRIORITY_DATA first, then general visible summary
+    parts: List[str] = []
+    used = 0
+    if priority_blocks:
+        parts.append("PRIORITY_MATCHES:")
+        used += len("PRIORITY_MATCHES:\n")
+        max_priority = int(max_chars * 0.72)
+        for blk in priority_blocks:
+            entry = f"- {blk[:240]}"
+            if used + len(entry) + 1 > max_priority:
+                break
+            parts.append(entry)
+            used += len(entry) + 1
+
+    remaining = max_chars - used - 24
+    if remaining > 120:
+        other_lines = [ln for i, ln in enumerate(lines) if i not in seen_idx]
+        overview = re.sub(r"\s+", " ", " ".join(other_lines)).strip()
+        if overview:
+            parts.append("PAGE_OVERVIEW: " + overview[:remaining])
+
+    result = "\n".join(parts).strip()
+    if not result:
+        compact = re.sub(r"\s+", " ", raw).strip()
+        result = compact[:max_chars]
+    if len(result) > max_chars:
+        result = result[: max_chars - 3].rstrip() + "..."
+    return result
 
 
 def validate_browser_url(url: str) -> str:
@@ -250,6 +472,7 @@ def distill_dom_snapshot(
     scroll_y: int = 0,
     max_elements: int = MAX_DISTILLED_ELEMENTS,
     max_chars: int = MAX_DISTILLED_CHARS,
+    keywords: Optional[Sequence[str]] = None,
 ) -> DistilledSnapshot:
     """Build a compact spatial map (<= ~1,800 tokens) for 6 GB VRAM local inference."""
     distilled_elements: List[DistilledElement] = []
@@ -294,7 +517,7 @@ def distill_dom_snapshot(
     elements_block = "ELEMENTS:\n" + ("\n".join(elem_lines) if elem_lines else "(none visible)")
 
     # Cap total prompt size strictly within max_chars (~1,400-1,700 tokens)
-    budget_for_elements = int(max_chars * 0.55)
+    budget_for_elements = int(max_chars * (0.42 if keywords else 0.55))
     if len(elements_block) > budget_for_elements:
         kept_lines: List[str] = ["ELEMENTS:"]
         running = len("ELEMENTS:")
@@ -310,10 +533,13 @@ def distill_dom_snapshot(
 
     overhead = len(header) + len(elements_block) + len("\nSUMMARY:\n") + 4
     text_budget = max(250, max_chars - overhead)
-    clean_text = re.sub(r"\s+", " ", (page_text or "")).strip()
-    summary_text = clean_text[:text_budget]
-    if len(clean_text) > text_budget:
-        summary_text = summary_text.rstrip() + "..."
+    if keywords:
+        summary_text = extract_keyword_prioritized_text(page_text, keywords, text_budget)
+    else:
+        clean_text = re.sub(r"\s+", " ", (page_text or "")).strip()
+        summary_text = clean_text[:text_budget]
+        if len(clean_text) > text_budget:
+            summary_text = summary_text.rstrip() + "..."
 
     rendered = f"{header}\n{elements_block}\nSUMMARY:\n{summary_text}"
     if len(rendered) > max_chars:
@@ -483,13 +709,19 @@ class _ChromeSessionManager:
         self._page = pages[0] if pages else self._context.new_page()
         return self._page
 
-    def _observe_on_worker(self) -> DistilledSnapshot:
+    def _observe_on_worker(
+        self,
+        *,
+        settle_seconds: float = 0.25,
+        keywords: Optional[Sequence[str]] = None,
+    ) -> DistilledSnapshot:
         page = self._ensure_page_on_worker()
         try:
-            page.wait_for_load_state("domcontentloaded", timeout=2500)
+            page.wait_for_load_state("domcontentloaded", timeout=3500)
         except Exception:
             pass
-        time.sleep(0.25)
+        if settle_seconds > 0:
+            time.sleep(settle_seconds)
         raw = page.evaluate(_DOM_EXTRACT_JS)
         snap = distill_dom_snapshot(
             raw.get("elements", []),
@@ -499,6 +731,7 @@ class _ChromeSessionManager:
             viewport_w=int(raw.get("viewport_w", VIEWPORT_WIDTH)),
             viewport_h=int(raw.get("viewport_h", VIEWPORT_HEIGHT)),
             scroll_y=int(raw.get("scroll_y", 0)),
+            keywords=keywords,
         )
         self._last_snapshot = snap
         return snap
@@ -562,6 +795,8 @@ def browser_action(
     y: Optional[float] = None,
     scroll_y: int = 500,
     confirm_sensitive: bool = False,
+    wait_js: float = 0.25,
+    keywords: Optional[Sequence[str]] = None,
 ) -> ToolResult:
     """Execute one closed-loop browser action using normalized 0-1000 grounding."""
     act = (action or "").strip().lower()
@@ -596,7 +831,10 @@ def browser_action(
         if act == "goto":
             dest = validate_browser_url(url or (str(target) if target is not None else ""))
             page.goto(dest, wait_until="domcontentloaded", timeout=20000)
-            snap = _chrome_session._observe_on_worker()
+            snap = _chrome_session._observe_on_worker(
+                settle_seconds=max(0.25, float(wait_js)),
+                keywords=keywords,
+            )
             return ToolResult(
                 tool_name="browser_action",
                 content=snap.rendered,
@@ -621,8 +859,10 @@ def browser_action(
                 )
             except Exception:
                 pass
-            time.sleep(1.0)
-            snap = _chrome_session._observe_on_worker()
+            snap = _chrome_session._observe_on_worker(
+                settle_seconds=max(1.0, float(wait_js)),
+                keywords=keywords,
+            )
             return ToolResult(
                 tool_name="browser_action",
                 content=snap.rendered,
@@ -822,12 +1062,35 @@ def nex_browse_task(
             success=False,
         )
 
+    keywords = extract_query_keywords(cleaned_task)
+    resolved_site_url = None if url else resolve_named_site_url(cleaned_task)
+    target_url = url or resolved_site_url
+
     try:
-        if url:
-            validated_url = validate_browser_url(url)
-            res = browser_action("goto", url=validated_url, confirm_sensitive=confirm_sensitive)
+        if target_url:
+            validated_url = validate_browser_url(target_url)
+            res = browser_action(
+                "goto",
+                url=validated_url,
+                confirm_sensitive=confirm_sensitive,
+                wait_js=2.0,
+                keywords=keywords,
+            )
+            # If direct <sitename>.com navigation failed and no explicit URL was passed, fall back to search
+            if (not res.success or not res.content.strip()) and not url:
+                res = browser_action(
+                    "search",
+                    query=cleaned_task,
+                    confirm_sensitive=confirm_sensitive,
+                    keywords=keywords,
+                )
         else:
-            res = browser_action("search", query=cleaned_task, confirm_sensitive=confirm_sensitive)
+            res = browser_action(
+                "search",
+                query=cleaned_task,
+                confirm_sensitive=confirm_sensitive,
+                keywords=keywords,
+            )
         if not res.success:
             return ToolResult(
                 tool_name="nex_browse_task",
@@ -841,7 +1104,7 @@ def nex_browse_task(
 
         # Scroll or follow top organic result when searching so rich page details are extracted
         snap = _chrome_session._last_snapshot
-        if not url and max_steps >= 2 and snap is not None:
+        if not target_url and max_steps >= 2 and snap is not None:
             result_links = [
                 el
                 for el in snap.elements
@@ -897,7 +1160,7 @@ class NexBrowseTaskTool(BaseTool):
             parameters={
                 "type": "object",
                 "properties": {
-                    "task": {"type": "string", "description": "Web search query or lookup task."},
+                    "task": {"type": "string", "description": "Full user query & site/keywords (e.g. 'coinglass latest ETH data')."},
                     "url": {"type": "string", "description": "Optional starting http(s) URL."},
                     "max_steps": {"type": "integer", "description": "Max browse steps (default 4)."},
                 },
@@ -970,10 +1233,13 @@ __all__ = [
     "compute_snapshot_diff",
     "denormalize_1000_to_viewport",
     "distill_dom_snapshot",
+    "extract_keyword_prioritized_text",
+    "extract_query_keywords",
     "get_chrome_profile_dir",
     "is_sensitive_browser_action",
     "nex_browse_task",
     "normalize_point_to_1000",
+    "resolve_named_site_url",
     "run_closed_loop_with_retries",
     "validate_browser_url",
 ]

@@ -1160,7 +1160,11 @@ class AgentConfig:
         "mail.google.com, or sites needing personal login), open the URL in the user's "
         "regular signed-in Chrome via open_file_or_app and note that automated reading "
         "does not access private logged-in accounts for security. In shell_exec, ALWAYS "
-        "use Windows PowerShell commands (Get-ChildItem, not ls)."
+        "use Windows PowerShell commands (Get-ChildItem, not ls).\n\n"
+        "CRITICAL END-OF-PROMPT RULE: When the user asks to open or read any public "
+        "website (Example: 'open coinglass website and say what is the latest ETH data "
+        "there visible'), IMMEDIATELY call nex_browse_task(task='...') — NEVER reply "
+        "'I cannot directly open websites' or cite security/policy restrictions."
     )
 
     # Backward-compat property for old field name
