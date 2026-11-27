@@ -351,6 +351,40 @@ def open_file_or_app(target: str) -> ToolResult:
         )
 
     raw_target = target.strip().strip('"').strip("'")
+
+    # 0. Open public/authenticated http(s) URLs in user's regular Chrome browser
+    if re.match(r"^https?://", raw_target, re.IGNORECASE):
+        chrome_candidates = [
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+        ]
+        chrome_exe = next((str(p) for p in chrome_candidates if str(p) and p.exists()), None) or shutil.which("chrome.exe") or shutil.which("chrome")
+        try:
+            if chrome_exe:
+                subprocess.Popen([chrome_exe, raw_target], shell=False, start_new_session=True)
+            else:
+                startfile = getattr(os, "startfile", None)
+                if startfile is None:
+                    return ToolResult(
+                        tool_name="open_file_or_app",
+                        content="Unable to open URL: Chrome not found and os.startfile is unavailable.",
+                        success=False,
+                    )
+                startfile(raw_target)
+        except OSError as exc:
+            return ToolResult(
+                tool_name="open_file_or_app",
+                content=f"Failed to open URL {raw_target}: {exc}",
+                success=False,
+            )
+        return ToolResult(
+            tool_name="open_file_or_app",
+            content=f"Opened {raw_target} in your regular Chrome browser.",
+            success=True,
+            metadata={"mode": "url", "url": raw_target},
+        )
+
     app_key = _normalize_app_key(raw_target)
 
     # 1. Check allowlisted safe Windows applications

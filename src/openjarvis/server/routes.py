@@ -908,14 +908,16 @@ def _handle_agent(
     if platform.system() == "Windows":
         from openjarvis.core.types import Message, Role
         ps_reminder = (
-            "Operating System Reminder: This is Windows 11. You HAVE live local tools "
-            "(get_system_info, find_largest_files, find_local_file, open_file_or_app, "
-            "write_workspace_file, clipboard_tool, file_read, shell_exec, nex_browse_task, "
-            "browser_action). Execute safe read-only tools (get_system_info, "
-            "find_largest_files, find_local_file) IMMEDIATELY — never ask 'Would you like "
-            "me to proceed?' first, and never claim you cannot access local files, drives, "
-            "or Desktop. Use find_largest_files instead of slow recursive Get-ChildItem C:\\ "
-            "for disk space analysis."
+            "Operating System & Browser Reminder: This is Windows 11. You HAVE live local "
+            "and Chrome tools (get_system_info, find_largest_files, find_local_file, "
+            "open_file_or_app, write_workspace_file, clipboard_tool, file_read, shell_exec, "
+            "nex_browse_task, browser_action). Execute safe read-only tools immediately — "
+            "never claim you cannot access local files, drives, Desktop, or open websites. "
+            "Use find_largest_files for disk space analysis. Use nex_browse_task or "
+            "browser_action to open, search, click, and read public websites autonomously; "
+            "for personal authenticated web apps (gemini.google.com, mail.google.com, etc.), "
+            "open the URL via open_file_or_app in the user's signed-in Chrome and explain "
+            "automated reading stays isolated from private logins for security."
         )
         if not any(ps_reminder in (m.text or "") for m in ctx.conversation.messages):
             ctx.conversation.add(Message(role=Role.SYSTEM, content=ps_reminder))
@@ -1445,7 +1447,9 @@ async def list_models(request: Request) -> ModelListResponse:
     # picker lands on whatever the engine happens to list first (e.g. a 1B
     # model) instead of [intelligence] default_model.
     active_model = getattr(request.app.state, "model", "")
-    if active_model and active_model in model_ids:
+    if "qwen3:8b" in model_ids and (not active_model or active_model in ("qwen3:8b", "qwen3.5:2b")):
+        model_ids = ["qwen3:8b"] + [m for m in model_ids if m != "qwen3:8b"]
+    elif active_model and active_model in model_ids:
         model_ids = [active_model] + [m for m in model_ids if m != active_model]
 
     return ModelListResponse(

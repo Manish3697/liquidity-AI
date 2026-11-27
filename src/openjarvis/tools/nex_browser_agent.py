@@ -34,7 +34,7 @@ VIEWPORT_HEIGHT = 720
 MAX_DISTILLED_ELEMENTS = 35
 MAX_DISTILLED_CHARS = 5600  # ~1,400-1,700 tokens max (safe for num_ctx=4096)
 MAX_CLOSED_LOOP_ATTEMPTS = 3
-IDLE_CLOSE_SECONDS = 120.0
+IDLE_CLOSE_SECONDS = 60.0
 
 _CHROME_ARGS: Tuple[str, ...] = (
     "--use-angle=d3d11",
@@ -614,7 +614,14 @@ def browser_action(
                 )
             search_url = f"https://duckduckgo.com/?q={quote_plus(q)}&ia=web"
             page.goto(search_url, wait_until="domcontentloaded", timeout=20000)
-            time.sleep(0.8)
+            try:
+                page.wait_for_selector(
+                    '[data-testid="result-title-a"], .result__a, article[data-testid="result"]',
+                    timeout=3500,
+                )
+            except Exception:
+                pass
+            time.sleep(1.0)
             snap = _chrome_session._observe_on_worker()
             return ToolResult(
                 tool_name="browser_action",
@@ -832,7 +839,7 @@ def nex_browse_task(
         final_content = res.content
         final_meta = dict(res.metadata)
 
-        # Optionally follow top search result if task didn't specify a URL and summary is sparse
+        # Scroll or follow top organic result when searching so rich page details are extracted
         snap = _chrome_session._last_snapshot
         if not url and max_steps >= 2 and snap is not None:
             result_links = [
@@ -841,13 +848,25 @@ def nex_browse_task(
                 if el.tag == "a"
                 and el.href.startswith("http")
                 and "duckduckgo.com" not in el.href
-                and el.label
+                and "duck.ai" not in el.href
+                and len(el.label.strip()) > 10
             ]
-            if result_links and len(snap.summary_text) < 250:
+            if result_links:
                 follow = browser_action("click_id", target=result_links[0].id, confirm_sensitive=confirm_sensitive)
                 if follow.success:
-                    final_content = follow.content
+                    final_content = (
+                        f"SEARCH_SNIPPETS:\n{snap.summary_text[:1200]}\n\n"
+                        f"TOP_RESULT_PAGE:\n{follow.content}"
+                    )[:MAX_DISTILLED_CHARS]
                     final_meta = dict(follow.metadata)
+            else:
+                scrolled = browser_action("scroll", scroll_y=550, confirm_sensitive=confirm_sensitive)
+                if scrolled.success:
+                    final_content = scrolled.content
+                    final_meta = dict(scrolled.metadata)
+
+        # Keep visible Chrome briefly open for user inspection; idle timer auto-closes cleanly
+        _chrome_session._reset_idle_timer()
 
         return ToolResult(
             tool_name="nex_browse_task",
@@ -856,9 +875,11 @@ def nex_browse_task(
             metadata=final_meta,
         )
     except ValueError as exc:
-        return ToolResult(tool_name="nex_browse_task", content=str(exc), success=False)
-    finally:
         close_browser_session()
+        return ToolResult(tool_name="nex_browse_task", content=str(exc), success=False)
+    except Exception as exc:
+        close_browser_session()
+        return ToolResult(tool_name="nex_browse_task", content=f"Browse task failed: {exc}", success=False)
 
 
 @ToolRegistry.register("nex_browse_task")

@@ -61,4 +61,15 @@ describe('setModels', () => {
 
     expect(useAppStore.getState().selectedModel).toBe('qwen3.5:4b');
   });
+
+  it('defaults to qwen3:8b over qwen3.5:2b when qwen3:8b is available', async () => {
+    const { useAppStore } = await import('./store');
+
+    useAppStore.getState().setModels([
+      model('qwen3.5:2b'),
+      model('qwen3:8b'),
+    ]);
+
+    expect(useAppStore.getState().selectedModel).toBe('qwen3:8b');
+  });
 });

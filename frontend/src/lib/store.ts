@@ -117,7 +117,7 @@ function loadSettings(): Settings {
     apiUrl: '',
     apiKey: '',
     fontSize: 'default',
-    defaultModel: '',
+    defaultModel: 'qwen3:8b',
     defaultAgent: '',
     temperature: 0.7,
     maxTokens: 4096,
@@ -129,7 +129,12 @@ function loadSettings(): Settings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return defaults;
-    return { ...defaults, ...JSON.parse(raw) };
+    const parsed = JSON.parse(raw);
+    const merged = { ...defaults, ...parsed };
+    if (!merged.defaultModel || merged.defaultModel === 'qwen3.5:2b') {
+      merged.defaultModel = 'qwen3:8b';
+    }
+    return merged;
   } catch {
     return defaults;
   }
@@ -287,7 +292,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
     models: [],
     modelsLoading: true,
-    selectedModel: '',
+    selectedModel: 'qwen3:8b',
     serverInfo: null,
     savings: null,
 
@@ -494,10 +499,13 @@ export const useAppStore = create<AppState>((set, get) => {
         // embedder and every chat failed with HTTP 400 "does not support
         // chat". Prefer a real chat model for selection / fallback.
         const chatModels = models.filter((m) => !isEmbedOnlyModel(m.id));
+        const hasQwen8b = chatModels.some((m) => m.id === 'qwen3:8b');
         const preferred =
+          (hasQwen8b && state.settings.defaultModel === 'qwen3:8b' ? 'qwen3:8b' : '') ||
           (state.settings.defaultModel &&
             chatModels.some((m) => m.id === state.settings.defaultModel) &&
             state.settings.defaultModel) ||
+          (hasQwen8b ? 'qwen3:8b' : '') ||
           chatModels[0]?.id ||
           models.find((m) => !isEmbedOnlyModel(m.id))?.id ||
           '';
@@ -507,10 +515,13 @@ export const useAppStore = create<AppState>((set, get) => {
         const currentMissing =
           !!state.selectedModel &&
           !models.some((m) => m.id === state.selectedModel);
+        const upgradeToDefault =
+          hasQwen8b && state.selectedModel === 'qwen3.5:2b';
 
-        if (!state.selectedModel || currentIsBad || currentMissing) {
-          // Prefer a real chat model. If none exist, clear a bad/missing
-          // selection rather than keeping an embed-only id that 400s on chat.
+        if (!state.selectedModel || currentIsBad || currentMissing || upgradeToDefault) {
+          // Prefer a real chat model (defaulting to qwen3:8b when available).
+          // If none exist, clear a bad/missing selection rather than keeping an
+          // embed-only id that 400s on chat.
           return {
             models,
             selectedModel: preferred,

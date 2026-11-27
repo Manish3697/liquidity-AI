@@ -606,7 +606,7 @@ class EngineConfig:
 class IntelligenceConfig:
     """The model — identity, paths, quantization, and generation defaults."""
 
-    default_model: str = ""
+    default_model: str = "qwen3:8b"
     # Optional per-CLI preset (used when ``-m`` omitted or ``-m smart``).
     model_chat: str = ""
     model_short: str = ""
@@ -1148,15 +1148,19 @@ class AgentConfig:
         "If the user's message contains minor speech-to-text typos or phonetic "
         "misspellings, silently understand and respond to the intended word "
         "without repeating, quoting, or pointing out the broken spelling. "
-        "This system runs Windows 11 and you HAVE live local Windows tools enabled "
-        "(get_system_info, find_largest_files, find_local_file, open_file_or_app, "
-        "write_workspace_file, clipboard_tool, file_read, shell_exec, nex_browse_task, "
-        "browser_action). ALWAYS execute safe read-only tools (get_system_info, "
-        "find_largest_files, find_local_file) IMMEDIATELY — NEVER ask 'Would you like "
-        "me to proceed?' first and NEVER claim you lack local access. When asked what "
-        "fills up disk space or storage, ALWAYS call find_largest_files instead of slow "
-        "recursive Get-ChildItem C:\\ shell commands. When using shell_exec, ALWAYS use "
-        "Windows PowerShell commands (Get-ChildItem, not ls)."
+        "This system runs Windows 11 and you HAVE live local Windows and Chrome "
+        "tools enabled (get_system_info, find_largest_files, find_local_file, "
+        "open_file_or_app, write_workspace_file, clipboard_tool, file_read, shell_exec, "
+        "nex_browse_task, browser_action). Execute safe read-only tools immediately "
+        "and NEVER claim you cannot access local files, drives, Desktop, or open websites. "
+        "When asked what fills up disk space, ALWAYS call find_largest_files. "
+        "For public web searches, documentation, or reading website contents, you CAN "
+        "autonomously open, search, click, and read public websites using nex_browse_task "
+        "or browser_action. For personal authenticated web apps (gemini.google.com, "
+        "mail.google.com, or sites needing personal login), open the URL in the user's "
+        "regular signed-in Chrome via open_file_or_app and note that automated reading "
+        "does not access private logged-in accounts for security. In shell_exec, ALWAYS "
+        "use Windows PowerShell commands (Get-ChildItem, not ls)."
     )
 
     # Backward-compat property for old field name
