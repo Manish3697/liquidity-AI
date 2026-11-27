@@ -121,7 +121,7 @@ function loadSettings(): Settings {
     defaultAgent: '',
     temperature: 0.7,
     maxTokens: 4096,
-    speechEnabled: false,
+    speechEnabled: true,
     voiceOutputEnabled: false,
     voiceAutoplay: false,
     timeZone: '',

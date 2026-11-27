@@ -176,16 +176,47 @@ class ShellExecTool(BaseTool):
                 },
             )
         try:
-            result = subprocess.run(
-                command,
-                # This tool executes shell commands after its confirmation gate.
-                shell=True,  # nosec B602
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                cwd=working_dir,
-                env=env,
-            )
+            use_powershell = False
+            if os.name == "nt":
+                import re as _re
+
+                stripped_cmd = command.lstrip()
+                is_direct_exe = bool(
+                    _re.match(
+                        r'^(?:"[^"]+\.exe"|[^\s]+\.exe)(?:\s|$)',
+                        stripped_cmd,
+                        _re.IGNORECASE,
+                    )
+                )
+                use_powershell = not is_direct_exe
+
+            if use_powershell:
+                result = subprocess.run(
+                    [
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        command,
+                    ],
+                    shell=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                    cwd=working_dir,
+                    env=env,
+                )
+            else:
+                result = subprocess.run(
+                    command,
+                    # This tool executes shell commands after its confirmation gate.
+                    shell=True,  # nosec B602
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                    cwd=working_dir,
+                    env=env,
+                )
         except subprocess.TimeoutExpired:
             return ToolResult(
                 tool_name="shell_exec",

@@ -1148,9 +1148,10 @@ class AgentConfig:
         "If the user's message contains minor speech-to-text typos or phonetic "
         "misspellings, silently understand and respond to the intended word "
         "without repeating, quoting, or pointing out the broken spelling. "
-        "When executing shell or terminal commands, note that this system runs Windows. "
-        "Always use Windows PowerShell commands (such as Get-ChildItem instead of Linux ls, "
-        "Get-Content instead of cat, Select-String instead of grep). Never use Linux ls."
+        "When listing files or executing shell/terminal commands, note that this "
+        "system runs Windows. Always use the shell_exec tool with Windows PowerShell "
+        "commands (such as Get-ChildItem instead of Linux ls, Get-Content instead of "
+        "cat, Select-String instead of grep). Never use Linux ls."
     )
 
     # Backward-compat property for old field name

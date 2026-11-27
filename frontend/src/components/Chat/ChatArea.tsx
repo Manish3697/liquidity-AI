@@ -138,7 +138,11 @@ export function ChatArea() {
   return (
     <div className="flex flex-col h-full overflow-hidden">
       {/* Top Toggle Bar */}
-      <div className="flex items-center justify-between px-3 py-1.5 shrink-0 border-b border-[var(--color-border-subtle)]">
+      <div
+        className={`flex items-center justify-between py-1.5 shrink-0 border-b border-[var(--color-border-subtle)] ${
+          systemPanelOpen ? 'px-3' : 'pl-3 pr-12'
+        }`}
+      >
         {/* Mode Toggle: 3D Live HUD vs Classic Chat */}
         <div className="flex items-center p-0.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-secondary)]">
           <button

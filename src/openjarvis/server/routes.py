@@ -284,7 +284,21 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
     )
 
     ollama_host = get_ollama_host(config)
-    is_simple = not request_body.tools and is_simple_question(query_text_for_complexity)
+    _target_engine = engine
+    if _target_engine is not None and hasattr(_target_engine, "_engine_for"):
+        try:
+            _target_engine = _target_engine._engine_for(model)
+        except Exception:
+            _target_engine = None
+    _is_real_engine = (
+        _target_engine is not None
+        and type(_target_engine).__module__ == "openjarvis.engine.ollama"
+    )
+    is_simple = (
+        _is_real_engine
+        and not request_body.tools
+        and is_simple_question(query_text_for_complexity)
+    )
 
     if is_simple:
         try:
@@ -873,10 +887,10 @@ def _handle_agent(
     if platform.system() == "Windows":
         from openjarvis.core.types import Message, Role
         ps_reminder = (
-            "Operating System Reminder: This system runs Windows. When executing shell "
-            "or terminal commands, ALWAYS use Windows PowerShell commands (such as "
-            "Get-ChildItem instead of Linux ls, Get-Content instead of cat, "
-            "Select-String instead of grep). Do not use Linux ls."
+            "Operating System Reminder: This system runs Windows. When listing files "
+            "or running shell/terminal commands, ALWAYS use the `shell_exec` tool with "
+            "Windows PowerShell commands (such as Get-ChildItem instead of Linux ls, "
+            "Get-Content instead of cat, Select-String instead of grep). Never use Linux ls."
         )
         if not any(ps_reminder in (m.text or "") for m in ctx.conversation.messages):
             ctx.conversation.add(Message(role=Role.SYSTEM, content=ps_reminder))

@@ -7,6 +7,12 @@ export function stripThinkTags(text: string): string {
   return cleaned.trim();
 }
 
+/** Remove both completed and in-progress unclosed <think> blocks during live streaming. */
+export function stripStreamingThinkTags(text: string): string {
+  const withoutClosed = stripThinkTags(text);
+  return withoutClosed.replace(/<think>[\s\S]*$/i, '').trim();
+}
+
 /**
  * Turn a (usually markdown) answer into text that sounds right when read aloud: no emphasis
  * markers, heading hashes, list bullets, link syntax, bare URLs or emoji, code blocks replaced

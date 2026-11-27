@@ -117,15 +117,18 @@ export function useSpeech(options?: UseSpeechOptions) {
     cleanupVad();
 
     const recorder = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
     if (recorder && recorder.state === 'recording') {
-      recorder.stop();
-    } else {
-      streamRef.current?.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-      setStream(null);
-      chunksRef.current = [];
-      setState('idle');
+      recorder.onstop = null;
+      try {
+        recorder.stop();
+      } catch {}
     }
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    setStream(null);
+    chunksRef.current = [];
+    setState('idle');
   }, [cleanupVad]);
 
   const startRecording = useCallback(async (): Promise<void> => {

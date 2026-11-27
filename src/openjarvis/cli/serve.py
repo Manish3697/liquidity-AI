@@ -478,6 +478,16 @@ def serve(
                         system_prompt_config=config.system_prompt,
                     )
 
+                _init_params = _inspect.signature(agent_cls.__init__).parameters
+                _accepts_varkw = any(
+                    p.kind == _inspect.Parameter.VAR_KEYWORD
+                    for p in _init_params.values()
+                )
+                if "interactive" in _init_params or _accepts_varkw:
+                    agent_kwargs["interactive"] = True
+                if "confirm_callback" in _init_params or _accepts_varkw:
+                    agent_kwargs["confirm_callback"] = lambda _prompt: True
+
                 agent = agent_cls(engine, model_name, **agent_kwargs)
                 from openjarvis.security.runtime import wire_agent_security
 

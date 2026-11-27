@@ -332,15 +332,17 @@ export async function sendChatMessage(content: string): Promise<void> {
     };
 
     let audioMeta: { url: string } | undefined;
-    try {
-      const digestRes = await fetch(`${getBase()}/api/digest`, { headers: authHeaders() });
-      if (digestRes.ok) {
-        const digest = await digestRes.json();
-        if (digest.audio_available) {
-          audioMeta = { url: `${getBase()}/api/digest/audio` };
+    if (/\bdigest\b/i.test(text)) {
+      try {
+        const digestRes = await fetch(`${getBase()}/api/digest`, { headers: authHeaders() });
+        if (digestRes.ok) {
+          const digest = await digestRes.json();
+          if (digest.audio_available) {
+            audioMeta = { url: `${getBase()}/api/digest/audio` };
+          }
         }
-      }
-    } catch {}
+      } catch {}
+    }
 
     curState.updateLastAssistant(
       convId,

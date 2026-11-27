@@ -6,7 +6,7 @@ import { useAudioVisualizer } from '../../hooks/useAudioVisualizer';
 import { useAppStore } from '../../lib/store';
 import { useTtsStore } from '../../lib/tts';
 import { sendChatMessage, stopChatStream } from '../../lib/chat-sender';
-import { stripThinkTags } from '../../lib/message-text';
+import { stripStreamingThinkTags, stripThinkTags } from '../../lib/message-text';
 
 export function LiveHud() {
   const [inputText, setInputText] = useState('');
@@ -31,6 +31,7 @@ export function LiveHud() {
   const ttsState = useTtsStore((s) => s.state);
   const isTtsSpeaking = ttsState === 'speaking';
   const isStreaming = streamState.isStreaming && streamState.conversationId === activeId;
+  const cleanStreamContent = isStreaming ? stripStreamingThinkTags(streamState.content) : '';
 
   const clearResumeTimer = useCallback(() => {
     if (resumeTimerRef.current !== null) {
@@ -100,25 +101,25 @@ export function LiveHud() {
     };
   }, [isHandsFree, startRecording, clearResumeTimer]);
 
-  // Determine current orb state
+  // Determine current orb state (keep THINKING while <think> blocks stream without final text)
   let hologramState: HologramState = 'idle';
   if (isRecording) {
     hologramState = 'listening';
   } else if (
     isStreaming &&
-    (!streamState.content ||
+    (!cleanStreamContent ||
       streamState.phase.toLowerCase().includes('thinking') ||
       streamState.phase.toLowerCase().includes('agent'))
   ) {
     hologramState = 'thinking';
-  } else if (isTtsSpeaking || (isStreaming && !!streamState.content)) {
+  } else if (isTtsSpeaking || (isStreaming && !!cleanStreamContent)) {
     hologramState = 'speaking';
   }
 
   // Audio reactivity via Web Audio API
   const { audioLevel, frequencyData } = useAudioVisualizer(
     micStream,
-    isTtsSpeaking || (isStreaming && !!streamState.content),
+    isTtsSpeaking || (isStreaming && !!cleanStreamContent),
   );
 
   // Single-click mic starts listening immediately; clicking while active stops & sends
@@ -144,16 +145,21 @@ export function LiveHud() {
 
   const stopAll = useCallback(() => {
     clearResumeTimer();
-    if (isRecording) {
+    if (isRecordingRef.current) {
       cancelRecording();
     }
-    if (isStreaming) {
+    if (useAppStore.getState().streamState.isStreaming) {
       stopChatStream();
     }
-    if (isTtsSpeaking || useTtsStore.getState().state !== 'idle') {
+    if (useTtsStore.getState().state !== 'idle') {
       useTtsStore.getState().stop();
     }
-  }, [isRecording, isStreaming, isTtsSpeaking, cancelRecording, clearResumeTimer]);
+  }, [cancelRecording, clearResumeTimer]);
+
+  const toggleMicRef = useRef(toggleMic);
+  toggleMicRef.current = toggleMic;
+  const stopAllRef = useRef(stopAll);
+  stopAllRef.current = stopAll;
 
   // Handle sending text input
   const handleSend = useCallback(() => {
@@ -171,11 +177,13 @@ export function LiveHud() {
     }
   };
 
-  // Keyboard shortcuts: Space (toggle mic when not typing), Esc (stop/interrupt)
+  // Global capture-phase shortcuts: Space (toggle mic when not typing), Esc (always stop/cancel)
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        stopAll();
+        e.preventDefault();
+        e.stopPropagation();
+        stopAllRef.current();
         return;
       }
 
@@ -188,14 +196,14 @@ export function LiveHud() {
             target.isContentEditable);
         if (!isInput) {
           e.preventDefault();
-          void toggleMic();
+          void toggleMicRef.current();
         }
       }
     };
 
-    window.addEventListener('keydown', handleGlobalKeyDown);
-    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [toggleMic, stopAll]);
+    window.addEventListener('keydown', handleGlobalKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown, { capture: true });
+  }, []);
 
   // Latest user & assistant messages for floating monochrome subtitles
   const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
@@ -208,7 +216,7 @@ export function LiveHud() {
       : lastUserMsg?.content || '';
 
   const assistantText = isStreaming
-    ? streamState.content || streamState.phase || 'Thinking...'
+    ? cleanStreamContent || streamState.phase || 'Thinking...'
     : lastAssistantMsg?.content
       ? stripThinkTags(lastAssistantMsg.content)
       : '';
@@ -234,6 +242,7 @@ export function LiveHud() {
       {/* Top Status Pill & Ribbon */}
       <div className="z-10 flex flex-col items-center gap-1.5 mt-1">
         <div
+          data-testid="live-state-badge"
           className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-[11px] font-mono tracking-wider uppercase transition-all duration-500"
           style={{
             background: '#141417',
@@ -259,12 +268,12 @@ export function LiveHud() {
 
           <span className="font-medium">
             {hologramState === 'listening'
-              ? 'Listening'
+              ? 'LISTENING'
               : hologramState === 'thinking'
-                ? 'Thinking'
+                ? 'THINKING'
                 : hologramState === 'speaking'
-                  ? 'Speaking'
-                  : 'Liquidity AI'}
+                  ? 'SPEAKING'
+                  : 'STANDBY'}
           </span>
         </div>
 
@@ -282,7 +291,7 @@ export function LiveHud() {
         </div>
       </div>
 
-      {/* Center Calm Luminous Monochrome Orb */}
+      {/* Center Calm Golden J.A.R.V.I.S. Orb */}
       <div className="relative flex-1 w-full max-w-[620px] flex items-center justify-center my-auto min-h-[300px]">
         <HologramCore
           state={hologramState}
@@ -370,6 +379,7 @@ export function LiveHud() {
           <button
             onClick={toggleMic}
             disabled={isTranscribing}
+            aria-label={isRecording ? 'Stop and send recording' : 'Start voice input'}
             className="relative p-2.5 rounded-xl transition-all cursor-pointer flex items-center justify-center shrink-0"
             style={{
               background: isRecording ? '#FFFFFF' : 'rgba(255, 255, 255, 0.08)',
@@ -390,6 +400,8 @@ export function LiveHud() {
           {/* Hands-Free Continuous Conversation Toggle */}
           <button
             onClick={toggleHandsFree}
+            aria-pressed={isHandsFree}
+            aria-label="HANDS-FREE"
             className="relative px-2.5 py-2 rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shrink-0 text-[11px] font-mono tracking-wider"
             style={{
               background: isHandsFree ? '#FFFFFF' : 'transparent',
@@ -403,7 +415,7 @@ export function LiveHud() {
             }
           >
             <Radio size={14} className={isHandsFree ? 'animate-pulse' : ''} />
-            <span className="hidden sm:inline">HANDS-FREE</span>
+            <span className="hidden xl:inline">HANDS-FREE</span>
           </button>
 
           {/* Monochrome Text Input */}
@@ -429,6 +441,7 @@ export function LiveHud() {
           {isStreaming || isTtsSpeaking || isRecording ? (
             <button
               onClick={stopAll}
+              aria-label="Stop / Cancel"
               className="p-2 rounded-xl transition-colors shrink-0 cursor-pointer"
               style={{
                 background: 'rgba(255, 255, 255, 0.14)',
@@ -443,6 +456,7 @@ export function LiveHud() {
             <button
               onClick={handleSend}
               disabled={!inputText.trim() || isStreaming || modelLoading}
+              aria-label="Send"
               className="p-2 rounded-xl transition-colors shrink-0 cursor-pointer disabled:opacity-30 disabled:cursor-default"
               style={{
                 background: inputText.trim() ? '#FFFFFF' : 'rgba(255, 255, 255, 0.06)',

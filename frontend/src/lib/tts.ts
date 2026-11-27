@@ -83,7 +83,7 @@ let onPlaybackFinishedCallback: (() => void) | null = null;
 // Streaming queue state
 interface QueuedSentence {
   text: string;
-  blobPromise: Promise<Blob>;
+  blobPromise: Promise<Blob | null>;
   abortController: AbortController;
 }
 
@@ -183,7 +183,11 @@ function enqueueSentence(text: string, currentToken: number): void {
   if (!clean || clean.length < 2) return;
 
   const ac = new AbortController();
-  const blobPromise = synthesizeSpeech(clean, { signal: ac.signal });
+  const blobPromise = synthesizeSpeech(clean, { signal: ac.signal }).catch((err) => {
+    if (err instanceof DOMException && err.name === 'AbortError') return null;
+    if (err instanceof Error && err.name === 'AbortError') return null;
+    throw err;
+  });
   sentenceQueue.push({ text: clean, blobPromise, abortController: ac });
 
   void processQueue(currentToken);
@@ -209,8 +213,11 @@ async function processQueue(expectedToken: number): Promise<void> {
 
   try {
     const blob = await item.blobPromise;
-    if (expectedToken !== token) {
+    if (expectedToken !== token || !blob) {
       queuePlaying = false;
+      if (expectedToken === token) {
+        void processQueue(expectedToken);
+      }
       return;
     }
 
