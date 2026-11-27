@@ -17,6 +17,9 @@ export interface ChatRequest {
   max_tokens?: number;
   attachments?: AttachmentPayload[];
   route_mode?: RouteMode;
+  web_search?: boolean;
+  agentic_mode?: boolean;
+  deep_search?: boolean;
 }
 
 export async function* streamChat(

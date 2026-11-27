@@ -236,10 +236,10 @@ def _normalize_transcript(text: str, *, use_llm: bool = True) -> str:
     return _apply_phonetic_and_fuzzy_fixes(layer2)
 
 
-_STT_MODEL_NAME = "base.en"
+_STT_MODEL_NAME = "small"
 _stt_device: Optional[str] = None
 _stt_compute_type: Optional[str] = None
-_stt_cpu_threads: int = 4
+_stt_cpu_threads: int = 6
 _stt_fallback_reason: Optional[str] = None
 _last_stt_latency_ms: Optional[float] = None
 
@@ -302,21 +302,21 @@ def _load_whisper_cpu():
     from faster_whisper import WhisperModel
 
     global _whisper_model, _stt_device, _stt_compute_type, _stt_cpu_threads
-    logger.info("Loading faster-whisper %s on CPU (int8, 4 threads, 0 VRAM)...", _STT_MODEL_NAME)
+    logger.info("Loading faster-whisper %s on CPU (int8, 6 threads, 0 VRAM)...", _STT_MODEL_NAME)
     _whisper_model = WhisperModel(
         _STT_MODEL_NAME,
         device="cpu",
         compute_type="int8",
-        cpu_threads=4,
+        cpu_threads=6,
     )
     _stt_device = "cpu"
     _stt_compute_type = "int8"
-    _stt_cpu_threads = 4
+    _stt_cpu_threads = 6
     return _whisper_model
 
 
 def get_whisper_model():
-    """Lazy-load Faster-Whisper base.en on RTX 4050 CUDA (float16) with safe CPU int8 fallback."""
+    """Lazy-load multilingual Faster-Whisper small on RTX 4050 CUDA (float16) with CPU int8 fallback."""
     global _whisper_model, _stt_device, _stt_compute_type, _stt_cpu_threads, _stt_fallback_reason
     if _whisper_model is None:
         with _whisper_lock:
@@ -326,7 +326,7 @@ def get_whisper_model():
                 if _detect_cuda_available():
                     try:
                         logger.info(
-                            "Loading faster-whisper %s on CUDA (float16, ~320 MB VRAM)...",
+                            "Loading faster-whisper %s (multilingual) on CUDA (float16)...",
                             _STT_MODEL_NAME,
                         )
                         _whisper_model = WhisperModel(
@@ -354,15 +354,54 @@ def get_whisper_model():
     return _whisper_model
 
 
-def transcribe_audio_file(file_path: str, language: str = "en") -> str:
-    """Transcribe an audio file using Faster-Whisper (CUDA float16 or CPU fallback)."""
+def _normalize_wav_amplitude(file_path: str) -> tuple[str, bool]:
+    """Normalize quiet PCM WAV peak amplitude to ~-3 dBFS on CPU; returns (path, is_temp)."""
+    import array
+    import wave
+
+    if Path(file_path).suffix.lower() != ".wav":
+        return file_path, False
+
+    try:
+        with wave.open(file_path, "rb") as wf:
+            params = wf.getparams()
+            if params.sampwidth != 2 or params.nframes == 0:
+                return file_path, False
+            raw = wf.readframes(params.nframes)
+
+        samples = array.array("h")
+        samples.frombytes(raw)
+        if not samples:
+            return file_path, False
+
+        peak = max(abs(min(samples)), abs(max(samples)))
+        # Skip silence or already well-leveled signals
+        if peak < 150 or peak >= 20000:
+            return file_path, False
+
+        gain = min(12.0, 23000.0 / float(peak))
+        scaled = array.array("h", (max(-32767, min(32767, int(s * gain))) for s in samples))
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as out_f:
+            out_path = out_f.name
+        with wave.open(out_path, "wb") as out_wf:
+            out_wf.setparams(params)
+            out_wf.writeframes(scaled.tobytes())
+        return out_path, True
+    except Exception:
+        return file_path, False
+
+
+def transcribe_audio_file(file_path: str, language: Optional[str] = "auto") -> str:
+    """Transcribe an audio file using multilingual Faster-Whisper small (EN / TA / Tanglish)."""
     global _stt_fallback_reason, _last_stt_latency_ms
     import time
 
     started = time.perf_counter()
     model = get_whisper_model()
+    norm_lang = (language or "").strip().lower()
+    resolved_lang = None if norm_lang in ("", "auto", "detect") else norm_lang
     kwargs = {
-        "language": language if language != "auto" else None,
+        "language": resolved_lang,
         "beam_size": 5,
         "vad_filter": True,
         "initial_prompt": _WHISPER_INITIAL_PROMPT,
@@ -370,28 +409,41 @@ def transcribe_audio_file(file_path: str, language: str = "en") -> str:
         "temperature": 0.0,
     }
 
+    target_path, is_temp = _normalize_wav_amplitude(file_path)
+
     def _run_transcribe(active_model):
         call_kw = dict(kwargs)
         try:
-            segs, _ = active_model.transcribe(file_path, **call_kw)
+            segs, _ = active_model.transcribe(target_path, **call_kw)
         except TypeError:
             call_kw.pop("hotwords", None)
-            segs, _ = active_model.transcribe(file_path, **call_kw)
+            segs, _ = active_model.transcribe(target_path, **call_kw)
         return " ".join(s.text.strip() for s in segs if s.text).strip()
 
     try:
-        raw_text = _run_transcribe(model)
-    except Exception as exc:
-        if _stt_device == "cuda":
-            _stt_fallback_reason = f"CUDA runtime fallback: {exc}"
-            logger.warning("CUDA transcription error (%s); retrying on CPU int8", exc)
-            with _whisper_lock:
-                cpu_model = _load_whisper_cpu()
-            raw_text = _run_transcribe(cpu_model)
-        else:
-            raise
+        try:
+            raw_text = _run_transcribe(model)
+        except Exception as exc:
+            if _stt_device == "cuda":
+                _stt_fallback_reason = f"CUDA runtime fallback: {exc}"
+                logger.warning("CUDA transcription error (%s); retrying on CPU int8", exc)
+                with _whisper_lock:
+                    cpu_model = _load_whisper_cpu()
+                raw_text = _run_transcribe(cpu_model)
+            else:
+                raise
+    finally:
+        if is_temp and os.path.exists(target_path):
+            try:
+                os.remove(target_path)
+            except Exception:
+                pass
 
     _last_stt_latency_ms = round((time.perf_counter() - started) * 1000.0, 1)
+    # Preserve non-Latin scripts (such as Tamil) without altering Unicode glyphs via LLM cleanup
+    has_tamil = any("\u0b80" <= ch <= "\u0bff" for ch in raw_text)
+    if has_tamil or resolved_lang == "ta":
+        return _apply_phonetic_and_fuzzy_fixes(raw_text)
     return _normalize_transcript(raw_text)
 
 
@@ -522,10 +574,10 @@ class SpeechRequest(BaseModel):
 async def audio_transcriptions(
     file: UploadFile = File(...),
     model: Optional[str] = Form("small"),
-    language: Optional[str] = Form("en"),
+    language: Optional[str] = Form("auto"),
     response_format: Optional[str] = Form("json"),
 ):
-    """OpenAI-compatible speech-to-text endpoint running Faster-Whisper on CPU."""
+    """OpenAI-compatible multilingual speech-to-text endpoint (EN, TA, Tanglish)."""
     suffix = Path(file.filename or "audio.wav").suffix or ".wav"
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
         tmp_path = tmp.name
@@ -534,7 +586,7 @@ async def audio_transcriptions(
 
     try:
         text = await asyncio.to_thread(
-            transcribe_audio_file, tmp_path, language=language or "en"
+            transcribe_audio_file, tmp_path, language=language or "auto"
         )
     except Exception as exc:
         logger.exception("Offline Whisper transcription error: %s", exc)
@@ -553,7 +605,7 @@ async def audio_transcriptions(
 
     return {
         "text": text,
-        "language": language or "en",
+        "language": language or "auto",
         "confidence": 1.0,
         "duration_seconds": 0.0,
     }
@@ -591,7 +643,7 @@ async def audio_health():
     cuda_detected = _detect_cuda_available()
     active_device = _stt_device or ("cuda" if cuda_detected else "cpu")
     active_compute = _stt_compute_type or ("float16" if active_device == "cuda" else "int8")
-    estimated_vram_mb = 320 if active_device == "cuda" else 0
+    estimated_vram_mb = 550 if active_device == "cuda" else 0
     kokoro_available = (
         _kokoro_dir / "kokoro-v1.0.onnx"
     ).exists() and get_kokoro_tts() is not None
@@ -604,6 +656,8 @@ async def audio_health():
             "compute_type": active_compute,
             "cuda_available": cuda_detected,
             "cpu_threads": 0 if active_device == "cuda" else _stt_cpu_threads,
+            "languages": ["en", "ta", "auto"],
+            "amplitude_normalization": True,
             "vad_filter": True,
             "beam_size": 5,
             "autocorrect": True,

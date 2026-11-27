@@ -56,12 +56,12 @@ _PROPOSED_TOOL_ACTION_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-# Patterns indicating tool usage, file operations, code execution, web search, or shell commands
-_COMPLEX_PATTERNS = [
+# Patterns indicating local tool usage, file/office operations, code execution, or shell commands
+_LOCAL_COMPLEX_PATTERNS = [
     # File operations & paths
     r"\b(open|read|write|edit|save|create|delete|remove|modify|show|view|cat|type)\s+(the\s+)?(file|files|folder|dir|directory|path|document|script)\b",
     r"\b(files?\s+in|contents?\s+of|list\s+files?|list\s+dir)\b",
-    r"\.(py|txt|json|md|csv|log|yaml|yml|toml|js|ts|tsx|jsx|html|css|sh|bat|ps1|rs|c|cpp|h)\b",
+    r"\.(py|txt|json|md|csv|log|yaml|yml|toml|js|ts|tsx|jsx|html|css|sh|bat|ps1|rs|c|cpp|h|xlsx|docx|pdf)\b",
     r"(\\|/)[a-zA-Z0-9_\-\.]+",
     r"[A-Za-z]:\\",
     r"~/",
@@ -73,14 +73,10 @@ _COMPLEX_PATTERNS = [
     r"\b(notepad|calculator|calc|explorer|file\s+explorer|mspaint|paint|windows\s+terminal|taskmgr|task\s+manager|vscode|vs\s*code|chrome)\b",
     r"\b(excel|xlsx|word|docx|pdf|spreadsheet|workbook|worksheet|cell|report)\b",
     r"\b(find|locate|check|see|show|inspect|list|search\s+for)\s+(a\s+|an\s+|my\s+|the\s+)?(local\s+)?(file|files|folder|folders|directory|document|note|notes|app|application|program|drive|storage|disk|desktop|downloads|documents|pc|computer|system|ram|cpu|battery|spreadsheet|workbook|sheet|pdf|report)\b",
-    r"\b(open|launch|start|visit|go\s+to|check|read|edit|create|make|generate|write|update)\s+(a\s+|an\s+|my\s+|the\s+)?(local\s+)?(file|files|folder|folders|directory|app|application|program|notepad|calculator|calc|explorer|code|chrome|mspaint|paint|wt|taskmgr|website|site|url|page|excel|xlsx|word|docx|pdf|spreadsheet|sheet|workbook|report|document)\b",
+    r"\b(open|launch|start|visit|go\s+to|check|read|edit|create|make|generate|write|update)\s+(a\s+|an\s+|my\s+|the\s+)?(local\s+)?(file|files|folder|folders|directory|app|application|program|notepad|calculator|calc|explorer|code|chrome|mspaint|paint|wt|taskmgr|excel|xlsx|word|docx|pdf|spreadsheet|sheet|workbook|report|document)\b",
     r"\b(write|create|save|update|make)\s+(a\s+|an\s+|my\s+)?(test\s+)?(note|notes|file|markdown|csv|json|script|memo|todo|checklist|excel|xlsx|word|docx|pdf|spreadsheet|workbook|report|document)\b",
-    r"\b(find_local_file|find_largest_files|open_file_or_app|write_workspace_file|clipboard_tool|get_system_info|nex_browse_task|browser_action|read_office_file|edit_excel_file|create_excel_file|create_document_file)\b",
+    r"\b(find_local_file|find_largest_files|open_file_or_app|write_workspace_file|clipboard_tool|get_system_info|read_office_file|edit_excel_file|create_excel_file|create_document_file)\b",
     r"\b(largest\s+(?:files?|folders?|directories)|biggest\s+(?:files?|folders?)|filling\s+(?:up\s+)?(?:the\s+)?(?:disk|drive|storage)|fills\s+(?:the\s+)?storage)\b",
-    # Web search / browsing / URLs
-    r"\b(search\s+(the\s+)?web|web\s+search|google|browse|browser|website|url|look\s+up\s+online|search\s+online|find\s+online)\b",
-    r"(?:https?://|www\.)\S+",
-    r"\b(latest\s+news|current\s+weather|today'?s\s+news)\b",
     # Terminal / Shell commands
     r"\b(terminal|powershell|cmd|bash|shell|shell_exec|command\s+line|cli)\b",
     r"\b(run\s+command|execute\s+command|in\s+terminal|in\s+powershell|in\s+shell)\b",
@@ -92,7 +88,19 @@ _COMPLEX_PATTERNS = [
     r"\b(step\s+by\s+step|multi-?step|workflow|plan\s+and\s+execute|automate)\b",
 ]
 
-_COMPILED_COMPLEX = [re.compile(p, re.IGNORECASE) for p in _COMPLEX_PATTERNS]
+# Web search / browsing / URLs (active only when Web Search toggle is ON)
+_WEB_COMPLEX_PATTERNS = [
+    r"\b(open|launch|visit|go\s+to|check)\s+(a\s+|an\s+|my\s+|the\s+)?(website|site|url|page)\b",
+    r"\b(nex_browse_task|browser_action)\b",
+    r"\b(search\s+(the\s+)?web|web\s+search|google|browse|browser|website|url|look\s+up\s+online|search\s+online|find\s+online)\b",
+    r"(?:https?://|www\.)\S+",
+    r"\b(latest\s+news|current\s+weather|today'?s\s+news)\b",
+]
+
+_COMPLEX_PATTERNS = _LOCAL_COMPLEX_PATTERNS + _WEB_COMPLEX_PATTERNS
+_COMPILED_LOCAL_COMPLEX = [re.compile(p, re.IGNORECASE) for p in _LOCAL_COMPLEX_PATTERNS]
+_COMPILED_WEB_COMPLEX = [re.compile(p, re.IGNORECASE) for p in _WEB_COMPLEX_PATTERNS]
+_COMPILED_COMPLEX = _COMPILED_LOCAL_COMPLEX + _COMPILED_WEB_COMPLEX
 
 DEFAULT_FAST_SYSTEM_PROMPT = (
     "You are Liquidity AI, a helpful AI assistant running locally on the user's own hardware. "
@@ -146,15 +154,24 @@ def is_simple_question(
     message: str,
     messages: Sequence[dict[str, Any] | Any] | None = None,
     has_attachments: bool = False,
+    *,
+    agentic_mode: bool = True,
+    web_search: bool = True,
+    deep_search: bool = False,
 ) -> bool:
-    """Check if a user's message is a short, simple question.
+    """Check if a user's message should take FAST_DIRECT vs AGENTIC_DEEP.
 
-    Returns True if:
-    - No files or images are attached on the request or messages
-    - Message is non-empty and under 20 words
-    - Not a confirmation/continuation turn (yes, ok, proceed, go ahead, etc.)
-    - Does not ask to open files, analyze drives, run code, search the web, or use tools.
+    Honors explicit UI toggle flags:
+    - ``deep_search=True`` forces AGENTIC_DEEP multi-step reasoning.
+    - ``agentic_mode=False`` (when not deep_search) forces FAST_DIRECT (zero tools).
+    - ``web_search=False`` suppresses web/URL triggers from elevating simple queries.
     """
+    if deep_search:
+        return False
+
+    if not agentic_mode:
+        return True
+
     if has_attachments or (messages and any(_message_has_attachments(m) for m in messages)):
         return False
 
@@ -177,9 +194,14 @@ def is_simple_question(
     if _GREETING_PATTERN.match(text):
         return True
 
-    for pattern in _COMPILED_COMPLEX:
+    for pattern in _COMPILED_LOCAL_COMPLEX:
         if pattern.search(text):
             return False
+
+    if web_search:
+        for pattern in _COMPILED_WEB_COMPLEX:
+            if pattern.search(text):
+                return False
 
     return True
 
@@ -188,11 +210,22 @@ def classify_route(
     message: str,
     messages: Sequence[dict[str, Any] | Any] | None = None,
     has_attachments: bool = False,
+    *,
+    agentic_mode: bool = True,
+    web_search: bool = True,
+    deep_search: bool = False,
 ) -> str:
     """Classify a query into FAST_DIRECT or AGENTIC_DEEP."""
     return (
         FAST_DIRECT
-        if is_simple_question(message, messages=messages, has_attachments=has_attachments)
+        if is_simple_question(
+            message,
+            messages=messages,
+            has_attachments=has_attachments,
+            agentic_mode=agentic_mode,
+            web_search=web_search,
+            deep_search=deep_search,
+        )
         else AGENTIC_DEEP
     )
 
@@ -285,8 +318,9 @@ async def stream_fast_reply(
     host: str | None = None,
     temperature: float = 0.7,
     max_tokens: int = 1024,
+    think: bool = False,
 ) -> AsyncIterator[str]:
-    """Stream tokens directly from Ollama with think: false and without tool schemas."""
+    """Stream tokens directly from Ollama without tool schemas."""
     target_host = (host or DEFAULT_OLLAMA_HOST).rstrip("/")
     formatted = _format_messages_for_ollama(messages)
 
@@ -294,7 +328,7 @@ async def stream_fast_reply(
         "model": model,
         "messages": formatted,
         "stream": True,
-        "think": False,
+        "think": bool(think),
         "options": {
             "temperature": temperature,
             "num_predict": max_tokens,
@@ -349,8 +383,9 @@ async def generate_fast_reply(
     host: str | None = None,
     temperature: float = 0.7,
     max_tokens: int = 1024,
+    think: bool = False,
 ) -> str:
-    """Send a direct non-streaming request to Ollama with think: false."""
+    """Send a direct non-streaming request to Ollama without tool schemas."""
     tokens = []
     async for token in stream_fast_reply(
         messages,
@@ -358,6 +393,7 @@ async def generate_fast_reply(
         host=host,
         temperature=temperature,
         max_tokens=max_tokens,
+        think=think,
     ):
         tokens.append(token)
     return "".join(tokens)

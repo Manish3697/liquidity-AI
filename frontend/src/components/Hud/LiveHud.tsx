@@ -14,7 +14,7 @@ import {
   inferAttachmentKind,
   processPickedFile,
 } from '../../lib/attachments';
-import { AttachmentChipList, ModelModeSwitcher } from '../PromptControls';
+import { AttachmentChipList, ControlToggles, ModelModeSwitcher } from '../PromptControls';
 import type { AttachedFile } from '../../types';
 
 export function LiveHud() {
@@ -42,6 +42,12 @@ export function LiveHud() {
   const setSelectedModel = useAppStore((s) => s.setSelectedModel);
   const routeMode = useAppStore((s) => s.routeMode);
   const setRouteMode = useAppStore((s) => s.setRouteMode);
+  const webSearch = useAppStore((s) => s.webSearch);
+  const setWebSearch = useAppStore((s) => s.setWebSearch);
+  const agenticMode = useAppStore((s) => s.agenticMode);
+  const setAgenticMode = useAppStore((s) => s.setAgenticMode);
+  const deepSearch = useAppStore((s) => s.deepSearch);
+  const setDeepSearch = useAppStore((s) => s.setDeepSearch);
   const modelLoading = useAppStore((s) => s.modelLoading);
 
   const ttsState = useTtsStore((s) => s.state);
@@ -460,6 +466,18 @@ export function LiveHud() {
           onDrop={handleDrop}
         >
           <AttachmentChipList attachments={attachments} onRemove={removeAttachment} variant="hud" />
+          <div className="mb-2 flex justify-center">
+            <ControlToggles
+              webSearch={webSearch}
+              agenticMode={agenticMode}
+              deepSearch={deepSearch}
+              onToggleWebSearch={() => setWebSearch(!webSearch)}
+              onToggleAgenticMode={() => setAgenticMode(!agenticMode)}
+              onToggleDeepSearch={() => setDeepSearch(!deepSearch)}
+              disabled={isStreaming}
+              variant="hud"
+            />
+          </div>
           <input
             ref={fileInputRef}
             type="file"

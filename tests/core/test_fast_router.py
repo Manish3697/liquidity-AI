@@ -181,6 +181,22 @@ def test_resolve_power_aware_model(monkeypatch):
     assert bat_ac is False
 
 
+def test_toggle_routing_web_search_agentic_and_deep_search():
+    # Agentic OFF forces FAST_DIRECT (zero tools) even on tool/file queries
+    assert is_simple_question("check my desktop files", agentic_mode=False) is True
+    assert classify_route("create an excel file", agentic_mode=False) == FAST_DIRECT
+
+    # Deep Search ON forces AGENTIC_DEEP multi-step reasoning even on short questions
+    assert is_simple_question("What is 2+2?", deep_search=True) is False
+    assert classify_route("Hi", deep_search=True) == AGENTIC_DEEP
+
+    # Web Search OFF stops pure web triggers from spinning up browser tools
+    assert is_simple_question("search the web for python news", web_search=False) is True
+    assert classify_route("check latest weather", web_search=False) == FAST_DIRECT
+    # Local tool queries stay AGENTIC_DEEP even when web_search=False
+    assert is_simple_question("check my desktop storage", web_search=False) is False
+
+
 def test_format_messages_for_ollama():
     msgs = [{"role": "user", "content": "Hello"}]
     formatted = _format_messages_for_ollama(msgs)

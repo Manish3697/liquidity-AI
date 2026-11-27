@@ -2225,9 +2225,34 @@ class TestContextTrimAndStreamingRefusalRecovery:
         resp = TestClient(app).get("/v1/audio/health")
         assert resp.status_code == 200
         data = resp.json()
-        assert data["stt"]["model"] == "base.en"
+        assert data["stt"]["model"] == "small"
         assert data["stt"]["device"] in ("cuda", "cpu")
         assert data["stt"]["compute_type"] in ("float16", "int8")
+        assert data["stt"]["amplitude_normalization"] is True
+        assert "ta" in data["stt"]["languages"]
         assert data["tts"]["device"] == "cpu"
         assert data["tts"]["estimated_vram_mb"] == 0
         assert data["vram_budget"]["safe_target_mb"] == 5700
+
+    def test_chat_completions_normalizes_typos_and_honors_toggles(self):
+        engine = _make_engine(models=["qwen3:8b"])
+        engine.engine_id = "ollama"
+        agent = _make_agent(content="Clean answer")
+        app = create_app(engine, "qwen3:8b", agent=agent, config=_test_config())
+
+        resp = TestClient(app).post(
+            "/v1/chat/completions",
+            json={
+                "model": "qwen3:8b",
+                "messages": [{"role": "user", "content": "opne coinglas and creat excell"}],
+                "web_search": False,
+                "agentic_mode": True,
+                "deep_search": True,
+                "stream": False,
+            },
+        )
+        assert resp.status_code == 200
+        # Agent received normalized typo-fixed query
+        call_input = agent.run.call_args[0][0]
+        assert "open coinglass" in call_input
+        assert "create excel" in call_input

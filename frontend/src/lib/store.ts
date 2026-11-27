@@ -242,6 +242,12 @@ interface AppState {
   toggleViewMode: () => void;
   routeMode: 'auto' | 'fast' | 'deep';
   setRouteMode: (mode: 'auto' | 'fast' | 'deep') => void;
+  webSearch: boolean;
+  setWebSearch: (enabled: boolean) => void;
+  agenticMode: boolean;
+  setAgenticMode: (enabled: boolean) => void;
+  deepSearch: boolean;
+  setDeepSearch: (enabled: boolean) => void;
 
   // Data sources (cached between visits to avoid empty-state flicker)
   cachedConnectors: CachedConnector[] | null;
@@ -305,6 +311,9 @@ export const useAppStore = create<AppState>((set, get) => {
     systemPanelOpen: true,
     viewMode: (localStorage.getItem('liquidity-view-mode') as 'hud' | 'classic') || 'hud',
     routeMode: (localStorage.getItem('liquidity-route-mode') as 'auto' | 'fast' | 'deep') || 'auto',
+    webSearch: localStorage.getItem('liquidity-web-search') !== 'false',
+    agenticMode: localStorage.getItem('liquidity-agentic-mode') !== 'false',
+    deepSearch: localStorage.getItem('liquidity-deep-search') === 'true',
 
     optInEnabled: false,
     optInDisplayName: '',
@@ -593,6 +602,24 @@ export const useAppStore = create<AppState>((set, get) => {
         localStorage.setItem('liquidity-route-mode', mode);
       } catch {}
       set({ routeMode: mode });
+    },
+    setWebSearch: (enabled: boolean) => {
+      try {
+        localStorage.setItem('liquidity-web-search', String(enabled));
+      } catch {}
+      set({ webSearch: enabled });
+    },
+    setAgenticMode: (enabled: boolean) => {
+      try {
+        localStorage.setItem('liquidity-agentic-mode', String(enabled));
+      } catch {}
+      set({ agenticMode: enabled });
+    },
+    setDeepSearch: (enabled: boolean) => {
+      try {
+        localStorage.setItem('liquidity-deep-search', String(enabled));
+      } catch {}
+      set({ deepSearch: enabled });
     },
 
     // ── Agents ─────────────────────────────────────────────────────

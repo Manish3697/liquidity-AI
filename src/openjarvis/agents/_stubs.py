@@ -293,6 +293,9 @@ class BaseAgent(ABC):
             for key, value in self._engine_options.items()
             if key in _ALLOWED_ENGINE_OPTION_KEYS
         }
+        think_override = getattr(self, "_think_override", None)
+        if think_override is not None:
+            gen_kwargs.setdefault("think", think_override)
         gen_kwargs.update(extra_kwargs)
         result = self._engine.generate(
             messages,

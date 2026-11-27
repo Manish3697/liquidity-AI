@@ -183,11 +183,22 @@ def _resolve_target_engine(engine: Any, model: str) -> Any:
 @router.post("/v1/chat/completions")
 async def chat_completions(request_body: ChatCompletionRequest, request: Request):
     """Handle chat completion requests (streaming and non-streaming)."""
+    # Fast (<2ms) pre-thinking spelling, missing-space, and phonetic typo cleanup
+    if request_body.messages:
+        from openjarvis.core.query_normalizer import normalize_user_query
+
+        for m in reversed(request_body.messages):
+            if m.role == "user" and m.content:
+                m.content = normalize_user_query(m.content)
+                break
+
     engine = request.app.state.engine
     agent = getattr(request.app.state, "agent", None)
     model = request_body.model
+    agentic_enabled = bool(request_body.agentic_mode or request_body.deep_search)
     use_server_agent = (
         agent is not None
+        and agentic_enabled
         and not request_body.tools
         and (not request_body.stream or bool(getattr(agent, "_tools", None)))
     )
@@ -396,7 +407,11 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
 
     route_mode = (request_body.route_mode or "auto").strip().lower()
     raw_user_query = query_text_for_complexity
-    if route_mode == "deep":
+    if request_body.deep_search:
+        is_simple = False
+    elif not request_body.agentic_mode:
+        is_simple = bool(_is_real_engine and not request_body.tools and not attached_images)
+    elif route_mode == "deep":
         is_simple = False
     elif route_mode == "fast":
         is_simple = bool(_is_real_engine and not request_body.tools and not attached_images)
@@ -408,6 +423,9 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                 raw_user_query,
                 messages=request_body.messages,
                 has_attachments=has_any_attachments,
+                agentic_mode=request_body.agentic_mode,
+                web_search=request_body.web_search,
+                deep_search=request_body.deep_search,
             )
         )
 
@@ -416,6 +434,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
     use_direct_doc_analysis = (
         has_doc_attachments
         and not attached_images
+        and not request_body.deep_search
         and route_mode != "deep"
         and _is_real_engine
         and not request_body.tools
@@ -851,6 +870,7 @@ async def _handle_fast_direct(
         host=ollama_host,
         temperature=req.temperature if req.temperature is not None else 0.7,
         max_tokens=req.max_tokens if req.max_tokens is not None else 1024,
+        think=bool(req.deep_search),
     )
 
     if content:
@@ -919,6 +939,7 @@ async def _handle_fast_stream(
                 host=ollama_host,
                 temperature=req.temperature if req.temperature is not None else 0.7,
                 max_tokens=req.max_tokens if req.max_tokens is not None else 1024,
+                think=bool(req.deep_search),
             ):
                 full_content += token
                 chunk = ChatCompletionChunk(
@@ -1375,17 +1396,54 @@ def _handle_agent(
         if not any(ps_reminder in (m.text or "") for m in ctx.conversation.messages):
             ctx.conversation.add(Message(role=Role.SYSTEM, content=ps_reminder))
 
+        if req.deep_search:
+            ctx.conversation.add(
+                Message(
+                    role=Role.SYSTEM,
+                    content=(
+                        "Deep Search Mode is ON: perform thorough multi-step planning "
+                        "and reasoning before giving your final answer."
+                    ),
+                )
+            )
+        if not req.web_search:
+            ctx.conversation.add(
+                Message(
+                    role=Role.SYSTEM,
+                    content=(
+                        "Web Search toggle is OFF for this turn: do NOT browse or search "
+                        "the web; answer strictly from local tools and offline knowledge."
+                    ),
+                )
+            )
+
     # Last message is the input
     input_text = trimmed_messages[-1].content if trimmed_messages else ""
 
-    # Override agent model for this request if the caller specified one.
-    # Locked for the full override-run-restore cycle (#759): only the
-    # override/restore lines racing wouldn't be enough, since agent.run()
-    # itself reads self._model throughout the call.
+    # Override agent model, think mode, and web-search tools for this request (#759).
+    _web_tool_names = frozenset({"nex_browse_task", "browser_action", "web_search"})
     with _get_agent_model_lock(agent):
         original_model = agent._model
+        original_think = getattr(agent, "_think_override", None)
+        original_tools = getattr(agent, "_tools", None)
+        executor = getattr(agent, "_executor", None)
+        original_exec_tools = getattr(executor, "_tools", None) if executor is not None else None
+
         if model:
             agent._model = model
+        if req.deep_search:
+            agent._think_override = True
+        if not req.web_search:
+            if isinstance(original_tools, list):
+                agent._tools = [
+                    t
+                    for t in original_tools
+                    if getattr(getattr(t, "spec", None), "name", "") not in _web_tool_names
+                ]
+            if isinstance(original_exec_tools, dict):
+                executor._tools = {
+                    k: v for k, v in original_exec_tools.items() if k not in _web_tool_names
+                }
         try:
             if trace_store is not None:
                 from openjarvis.traces.collector import TraceCollector
@@ -1396,8 +1454,13 @@ def _handle_agent(
                 result = agent.run(input_text, context=ctx)
         finally:
             agent._model = original_model
+            agent._think_override = original_think
+            if original_tools is not None:
+                agent._tools = original_tools
+            if executor is not None and original_exec_tools is not None:
+                executor._tools = original_exec_tools
 
-    if _should_recover_browser_refusal(input_text, result):
+    if req.web_search and _should_recover_browser_refusal(input_text, result):
         result = _recover_from_browser_refusal(agent, model, input_text, result)
 
     usage = UsageInfo(
@@ -1503,7 +1566,7 @@ async def _handle_agent_stream(
             return
 
         content = _response_content(response)
-        if query_text:
+        if req.web_search and query_text:
             from types import SimpleNamespace as _SimpleNamespace
 
             probe = _SimpleNamespace(content=content, tool_results=[])

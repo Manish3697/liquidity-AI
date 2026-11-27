@@ -12,6 +12,9 @@ import {
   Wrench,
   Eye,
   Check,
+  Globe,
+  Bot,
+  Brain,
 } from 'lucide-react';
 import type { AttachedFile, ModelInfo, RouteMode } from '../types';
 import { formatFileSize } from '../lib/attachments';
@@ -345,6 +348,111 @@ export function ModelModeSwitcher({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+interface ControlTogglesProps {
+  webSearch: boolean;
+  agenticMode: boolean;
+  deepSearch: boolean;
+  onToggleWebSearch: () => void;
+  onToggleAgenticMode: () => void;
+  onToggleDeepSearch: () => void;
+  disabled?: boolean;
+  variant?: 'hud' | 'classic';
+}
+
+export function ControlToggles({
+  webSearch,
+  agenticMode,
+  deepSearch,
+  onToggleWebSearch,
+  onToggleAgenticMode,
+  onToggleDeepSearch,
+  disabled = false,
+  variant = 'classic',
+}: ControlTogglesProps) {
+  const isHud = variant === 'hud';
+  const items = [
+    {
+      id: 'web-search',
+      testId: 'toggle-web-search',
+      label: 'Web Search',
+      active: webSearch,
+      onClick: onToggleWebSearch,
+      icon: Globe,
+      title: webSearch
+        ? 'Web Search: ON (nex_browse_task, browser_action, web_search enabled)'
+        : 'Web Search: OFF (local tools & offline knowledge only)',
+    },
+    {
+      id: 'agentic-mode',
+      testId: 'toggle-agentic-mode',
+      label: 'Agentic',
+      active: agenticMode,
+      onClick: onToggleAgenticMode,
+      icon: Bot,
+      title: agenticMode
+        ? 'Agentic Mode: ON (Windows, Office, and agent tools enabled)'
+        : 'Agentic Mode: OFF (FAST_DIRECT chat with zero tools)',
+    },
+    {
+      id: 'deep-search',
+      testId: 'toggle-deep-search',
+      label: 'Deep Search',
+      active: deepSearch,
+      onClick: onToggleDeepSearch,
+      icon: Brain,
+      title: deepSearch
+        ? 'Deep Search: ON (multi-step planning + think: true reasoning)'
+        : 'Deep Search: OFF (low-latency direct execution)',
+    },
+  ];
+
+  return (
+    <div data-testid="control-toggles" className="flex flex-wrap items-center gap-1.5">
+      {items.map((item) => {
+        const Icon = item.icon;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            data-testid={item.testId}
+            aria-pressed={item.active}
+            disabled={disabled}
+            onClick={item.onClick}
+            title={item.title}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer disabled:cursor-default disabled:opacity-50"
+            style={{
+              background: item.active
+                ? isHud
+                  ? 'rgba(255, 184, 77, 0.16)'
+                  : 'var(--color-accent-subtle)'
+                : isHud
+                  ? 'rgba(255, 255, 255, 0.04)'
+                  : 'transparent',
+              border: item.active
+                ? isHud
+                  ? '1px solid rgba(255, 184, 77, 0.45)'
+                  : '1px solid var(--color-accent)'
+                : isHud
+                  ? '1px solid rgba(255, 255, 255, 0.1)'
+                  : '1px solid var(--color-border)',
+              color: item.active
+                ? isHud
+                  ? '#FFD166'
+                  : 'var(--color-accent)'
+                : isHud
+                  ? '#A1A1AA'
+                  : 'var(--color-text-tertiary)',
+            }}
+          >
+            <Icon size={12} />
+            <span>{item.label}</span>
+          </button>
+        );
+      })}
     </div>
   );
 }

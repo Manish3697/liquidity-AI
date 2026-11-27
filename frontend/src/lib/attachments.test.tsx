@@ -8,7 +8,7 @@ import {
   stripDataUriPrefix,
   toAttachmentPayloads,
 } from './attachments';
-import { AttachmentChipList, ModelModeSwitcher } from '../components/PromptControls';
+import { AttachmentChipList, ControlToggles, ModelModeSwitcher } from '../components/PromptControls';
 import type { AttachedFile } from '../types';
 
 describe('attachments utilities', () => {
@@ -165,5 +165,25 @@ describe('PromptControls rendering', () => {
     expect(html).toContain('model-mode-switcher');
     expect(html).toContain('qwen3:8b');
     expect(html).toContain('Auto');
+  });
+
+  it('renders Web Search, Agentic, and Deep Search toggle pills', () => {
+    const html = renderToStaticMarkup(
+      <ControlToggles
+        webSearch={true}
+        agenticMode={false}
+        deepSearch={true}
+        onToggleWebSearch={() => {}}
+        onToggleAgenticMode={() => {}}
+        onToggleDeepSearch={() => {}}
+        variant="hud"
+      />,
+    );
+    expect(html).toContain('toggle-web-search');
+    expect(html).toContain('toggle-agentic-mode');
+    expect(html).toContain('toggle-deep-search');
+    expect(html).toContain('Web Search');
+    expect(html).toContain('Agentic');
+    expect(html).toContain('Deep Search');
   });
 });

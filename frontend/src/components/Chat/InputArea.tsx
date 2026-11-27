@@ -18,7 +18,7 @@ import {
   processPickedFile,
   toAttachmentPayloads,
 } from '../../lib/attachments';
-import { AttachmentChipList, ModelModeSwitcher } from '../PromptControls';
+import { AttachmentChipList, ControlToggles, ModelModeSwitcher } from '../PromptControls';
 import { MicButton } from './MicButton';
 import { useSpeech } from '../../hooks/useSpeech';
 import type {
@@ -104,6 +104,12 @@ export function InputArea() {
   const setSelectedModel = useAppStore((s) => s.setSelectedModel);
   const routeMode = useAppStore((s) => s.routeMode);
   const setRouteMode = useAppStore((s) => s.setRouteMode);
+  const webSearch = useAppStore((s) => s.webSearch);
+  const setWebSearch = useAppStore((s) => s.setWebSearch);
+  const agenticMode = useAppStore((s) => s.agenticMode);
+  const setAgenticMode = useAppStore((s) => s.setAgenticMode);
+  const deepSearch = useAppStore((s) => s.deepSearch);
+  const setDeepSearch = useAppStore((s) => s.setDeepSearch);
   const streamState = useAppStore((s) => s.streamState);
   const messages = useAppStore((s) => s.messages);
   const speechEnabled = useAppStore((s) => s.settings.speechEnabled);
@@ -488,6 +494,9 @@ export function InputArea() {
           max_tokens: maxTokens,
           ...(attachmentPayloads.length > 0 ? { attachments: attachmentPayloads } : {}),
           route_mode: routeMode,
+          web_search: webSearch,
+          agentic_mode: agenticMode,
+          deep_search: deepSearch,
         },
         controller.signal,
       )) {
@@ -668,6 +677,9 @@ export function InputArea() {
     temperature,
     maxTokens,
     routeMode,
+    webSearch,
+    agenticMode,
+    deepSearch,
   ]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -698,7 +710,17 @@ export function InputArea() {
       onDrop={handleDrop}
     >
       <div className="mb-2 flex flex-col gap-1">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <ControlToggles
+            webSearch={webSearch}
+            agenticMode={agenticMode}
+            deepSearch={deepSearch}
+            onToggleWebSearch={() => setWebSearch(!webSearch)}
+            onToggleAgenticMode={() => setAgenticMode(!agenticMode)}
+            onToggleDeepSearch={() => setDeepSearch(!deepSearch)}
+            disabled={streamState.isStreaming}
+            variant="classic"
+          />
           <button
             type="button"
             onClick={() => setDeepResearch(!deepResearch)}
