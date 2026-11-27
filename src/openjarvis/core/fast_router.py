@@ -128,17 +128,28 @@ def _preceding_assistant_asked_or_proposed(
     return False
 
 
+def _message_has_attachments(m: Any) -> bool:
+    if isinstance(m, dict):
+        return bool(m.get("images") or m.get("attachments"))
+    return bool(getattr(m, "images", None) or getattr(m, "attachments", None))
+
+
 def is_simple_question(
     message: str,
     messages: Sequence[dict[str, Any] | Any] | None = None,
+    has_attachments: bool = False,
 ) -> bool:
     """Check if a user's message is a short, simple question.
 
     Returns True if:
+    - No files or images are attached on the request or messages
     - Message is non-empty and under 20 words
     - Not a confirmation/continuation turn (yes, ok, proceed, go ahead, etc.)
     - Does not ask to open files, analyze drives, run code, search the web, or use tools.
     """
+    if has_attachments or (messages and any(_message_has_attachments(m) for m in messages)):
+        return False
+
     if not message or not isinstance(message, str):
         return False
 
@@ -168,9 +179,14 @@ def is_simple_question(
 def classify_route(
     message: str,
     messages: Sequence[dict[str, Any] | Any] | None = None,
+    has_attachments: bool = False,
 ) -> str:
     """Classify a query into FAST_DIRECT or AGENTIC_DEEP."""
-    return FAST_DIRECT if is_simple_question(message, messages=messages) else AGENTIC_DEEP
+    return (
+        FAST_DIRECT
+        if is_simple_question(message, messages=messages, has_attachments=has_attachments)
+        else AGENTIC_DEEP
+    )
 
 
 def get_ollama_host(config: Any = None) -> str:
@@ -187,23 +203,34 @@ def get_ollama_host(config: Any = None) -> str:
 
 def _format_messages_for_ollama(
     messages: Sequence[dict[str, Any] | Any],
-) -> list[dict[str, str]]:
+) -> list[dict[str, Any]]:
     """Convert input messages into OpenAI/Ollama compatible message dicts."""
-    formatted: list[dict[str, str]] = []
+    formatted: list[dict[str, Any]] = []
     has_system = False
 
     for m in messages:
         if isinstance(m, dict):
             role = m.get("role", "user")
             content = m.get("content", "") or ""
+            images = m.get("images")
         else:
             role_obj = getattr(m, "role", "user")
             role = getattr(role_obj, "value", str(role_obj))
             content = getattr(m, "content", "") or ""
+            images = getattr(m, "images", None)
 
         if role == "system":
             has_system = True
-        formatted.append({"role": role, "content": content})
+        entry: dict[str, Any] = {"role": role, "content": content}
+        if images:
+            cleaned = [
+                img.split(",", 1)[1].strip() if isinstance(img, str) and img.startswith("data:") and "," in img else img
+                for img in images
+                if img
+            ]
+            if cleaned:
+                entry["images"] = cleaned
+        formatted.append(entry)
 
     if not has_system:
         formatted.insert(0, {"role": "system", "content": DEFAULT_FAST_SYSTEM_PROMPT})

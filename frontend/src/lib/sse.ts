@@ -1,13 +1,22 @@
-import type { ResearchEvent, SSEEvent } from '../types';
+import type { AttachmentPayload, ResearchEvent, RouteMode, SSEEvent } from '../types';
 import { getBase, authHeaders } from './api';
 import { timeZoneHeaders } from './timezone';
 
+export interface ChatRequestMessage {
+  role: string;
+  content: string;
+  images?: string[];
+  attachments?: AttachmentPayload[];
+}
+
 export interface ChatRequest {
   model: string;
-  messages: Array<{ role: string; content: string }>;
+  messages: ChatRequestMessage[];
   stream: true;
   temperature?: number;
   max_tokens?: number;
+  attachments?: AttachmentPayload[];
+  route_mode?: RouteMode;
 }
 
 export async function* streamChat(

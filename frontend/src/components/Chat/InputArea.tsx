@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
-import { Send, Square, Paperclip, Search } from 'lucide-react';
+import { ArrowUp, Square, Plus, Search } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAppStore, generateId } from '../../lib/store';
 import { streamChat, streamResearch } from '../../lib/sse';
@@ -10,9 +10,19 @@ import {
   engineFromCompletionChunk,
   resolveChatEngine,
 } from '../../lib/chat-telemetry';
+import {
+  ACCEPTED_FILE_TYPES,
+  collectImageBase64,
+  extractClipboardOrDropFiles,
+  inferAttachmentKind,
+  processPickedFile,
+  toAttachmentPayloads,
+} from '../../lib/attachments';
+import { AttachmentChipList, ModelModeSwitcher } from '../PromptControls';
 import { MicButton } from './MicButton';
 import { useSpeech } from '../../hooks/useSpeech';
 import type {
+  AttachedFile,
   ChatMessage,
   MessageTelemetry,
   ResearchSearchTrace,
@@ -81,12 +91,19 @@ function useResearchCorpusSync(enabled: boolean): {
 
 export function InputArea() {
   const [input, setInput] = useState('');
+  const [attachments, setAttachments] = useState<AttachedFile[]>([]);
+  const [isDragging, setIsDragging] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const activeId = useAppStore((s) => s.activeId);
+  const models = useAppStore((s) => s.models);
   const selectedModel = useAppStore((s) => s.selectedModel);
+  const setSelectedModel = useAppStore((s) => s.setSelectedModel);
+  const routeMode = useAppStore((s) => s.routeMode);
+  const setRouteMode = useAppStore((s) => s.setRouteMode);
   const streamState = useAppStore((s) => s.streamState);
   const messages = useAppStore((s) => s.messages);
   const speechEnabled = useAppStore((s) => s.settings.speechEnabled);
@@ -162,6 +179,66 @@ export function InputArea() {
     el.style.height = Math.min(el.scrollHeight, 200) + 'px';
   }, [input]);
 
+  const handleFiles = useCallback(async (fileList: File[]) => {
+    if (!fileList.length) return;
+    const placeholders: AttachedFile[] = fileList.map((f, idx) => ({
+      id: `pending-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      name: f.name || `pasted-image-${Date.now()}.png`,
+      mimeType: f.type || 'application/octet-stream',
+      kind: inferAttachmentKind(f.name || 'clipboard-image.png', f.type || ''),
+      size: f.size,
+      status: 'processing',
+    }));
+    setAttachments((prev) => [...prev, ...placeholders]);
+
+    await Promise.all(
+      fileList.map(async (file, idx) => {
+        const placeholderId = placeholders[idx].id;
+        const processed = await processPickedFile(file);
+        if (processed.status === 'error' && processed.error) {
+          toast.error(`${file.name}: ${processed.error}`);
+        }
+        setAttachments((prev) =>
+          prev.map((item) => (item.id === placeholderId ? { ...processed, id: placeholderId } : item)),
+        );
+      }),
+    );
+  }, []);
+
+  const handleFileInputChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const files = e.target.files ? Array.from(e.target.files) : [];
+      e.target.value = '';
+      if (files.length) void handleFiles(files);
+    },
+    [handleFiles],
+  );
+
+  const handlePaste = useCallback(
+    (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      const files = extractClipboardOrDropFiles(e.clipboardData);
+      if (files.length > 0) {
+        e.preventDefault();
+        void handleFiles(files);
+      }
+    },
+    [handleFiles],
+  );
+
+  const handleDrop = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      setIsDragging(false);
+      const files = extractClipboardOrDropFiles(e.dataTransfer);
+      if (files.length > 0) void handleFiles(files);
+    },
+    [handleFiles],
+  );
+
+  const removeAttachment = useCallback((id: string) => {
+    setAttachments((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
   const stopStreaming = useCallback(() => {
     abortRef.current?.abort();
     if (timerRef.current) {
@@ -172,14 +249,27 @@ export function InputArea() {
   }, [resetStream]);
 
   const sendMessage = useCallback(async () => {
-    const content = input.trim();
-    if (!content || streamState.isStreaming) return;
+    const trimmed = input.trim();
+    const readyAttachments = attachments.filter((f) => f.status === 'ready');
+    const isProcessingFiles = attachments.some((f) => f.status === 'processing');
+    if (isProcessingFiles) {
+      toast.info('Reading attached file...');
+      return;
+    }
+    if ((!trimmed && readyAttachments.length === 0) || streamState.isStreaming) return;
     if (!selectedModel) {
       toast.error('Pick a model first (⌘K)');
       return;
     }
 
+    const content =
+      trimmed ||
+      `Analyze attached file${readyAttachments.length > 1 ? 's' : ''}: ${readyAttachments.map((f) => f.name).join(', ')}`;
+    const attachedImages = collectImageBase64(readyAttachments);
+    const attachmentPayloads = toAttachmentPayloads(readyAttachments);
+
     setInput('');
+    setAttachments([]);
 
     let convId = activeId;
     if (!convId) {
@@ -191,15 +281,29 @@ export function InputArea() {
       role: 'user',
       content,
       timestamp: Date.now(),
+      ...(readyAttachments.length > 0
+        ? {
+            attachments: readyAttachments.map((f) => ({
+              name: f.name,
+              kind: f.kind,
+              previewUrl: f.previewUrl,
+              size: f.size,
+            })),
+          }
+        : {}),
     };
     addMessage(convId, userMsg);
 
     // Build API messages before adding assistant placeholder
     const currentMessages = useAppStore.getState().messages;
-    const apiMessages = currentMessages.map((m) => ({
-      role: m.role,
-      content: m.content,
-    }));
+    const apiMessages = currentMessages.map((m, idx) => {
+      const isLast = idx === currentMessages.length - 1;
+      return {
+        role: m.role,
+        content: m.content,
+        ...(isLast && attachedImages.length > 0 ? { images: attachedImages } : {}),
+      };
+    });
 
     const assistantMsg: ChatMessage = {
       id: generateId(),
@@ -376,7 +480,15 @@ export function InputArea() {
         }
       } else {
       for await (const sseEvent of streamChat(
-        { model: selectedModel, messages: apiMessages, stream: true, temperature, max_tokens: maxTokens },
+        {
+          model: selectedModel,
+          messages: apiMessages,
+          stream: true,
+          temperature,
+          max_tokens: maxTokens,
+          ...(attachmentPayloads.length > 0 ? { attachments: attachmentPayloads } : {}),
+          route_mode: routeMode,
+        },
         controller.signal,
       )) {
         const eventName = sseEvent.event;
@@ -543,6 +655,7 @@ export function InputArea() {
     }
   }, [
     input,
+    attachments,
     activeId,
     selectedModel,
     streamState.isStreaming,
@@ -554,6 +667,7 @@ export function InputArea() {
     deepResearch,
     temperature,
     maxTokens,
+    routeMode,
   ]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -563,8 +677,26 @@ export function InputArea() {
     }
   };
 
+  const readyAttachmentCount = attachments.filter((f) => f.status === 'ready').length;
+  const hasProcessingAttachment = attachments.some((f) => f.status === 'processing');
+  const canSend =
+    !streamState.isStreaming &&
+    !modelLoading &&
+    !hasProcessingAttachment &&
+    Boolean(selectedModel) &&
+    Boolean(input.trim() || readyAttachmentCount > 0);
+
   return (
-    <div className="px-4 pb-4 pt-2" style={{ maxWidth: 'var(--chat-max-width)', margin: '0 auto', width: '100%' }}>
+    <div
+      className="px-4 pb-4 pt-2"
+      style={{ maxWidth: 'var(--chat-max-width)', margin: '0 auto', width: '100%' }}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDragging(true);
+      }}
+      onDragLeave={() => setIsDragging(false)}
+      onDrop={handleDrop}
+    >
       <div className="mb-2 flex flex-col gap-1">
         <div className="flex items-center gap-2">
           <button
@@ -597,61 +729,107 @@ export function InputArea() {
           </div>
         )}
       </div>
+
+      <AttachmentChipList attachments={attachments} onRemove={removeAttachment} variant="classic" />
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept={ACCEPTED_FILE_TYPES}
+        onChange={handleFileInputChange}
+        className="hidden"
+        data-testid="file-picker-input"
+      />
+
       <div
-        className="flex items-center gap-2 rounded-2xl px-4 py-3 transition-shadow"
+        className="flex flex-wrap items-center gap-2 rounded-2xl px-3 py-2.5 transition-shadow"
         style={{
           background: 'var(--color-input-bg)',
-          border: '1px solid var(--color-input-border)',
+          border: isDragging
+            ? '1px dashed var(--color-accent)'
+            : '1px solid var(--color-input-border)',
           boxShadow: 'var(--shadow-sm)',
         }}
       >
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          disabled={streamState.isStreaming || modelLoading}
+          data-testid="attach-file-btn"
+          aria-label="Attach files or images"
+          title="Attach image, PDF, Word, Excel, CSV, or code file (or Ctrl+V screenshot)"
+          className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-40"
+          style={{
+            background: 'var(--color-bg-secondary)',
+            border: '1px solid var(--color-border)',
+            color: 'var(--color-text-secondary)',
+          }}
+        >
+          <Plus size={16} />
+        </button>
         <textarea
           ref={textareaRef}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder={selectedModel ? 'Message Liquidity AI...' : 'Pick a model first (⌘K)...'}
+          onPaste={handlePaste}
+          placeholder={selectedModel ? 'Message Liquidity AI, drop files, or Ctrl+V screenshot...' : 'Pick a model first (⌘K)...'}
           rows={1}
-          className="flex-1 bg-transparent outline-none resize-none text-sm leading-relaxed"
+          className="flex-1 min-w-[140px] bg-transparent outline-none resize-none text-sm leading-relaxed"
           style={{ color: 'var(--color-text)', maxHeight: '200px' }}
           disabled={streamState.isStreaming || modelLoading}
         />
-        {isCurrentChatStreaming ? (
-          <button
-            onClick={stopStreaming}
-            className="p-2 rounded-xl transition-colors shrink-0 cursor-pointer"
-            style={{ background: 'var(--color-error)', color: 'var(--color-on-accent)' }}
-            title="Stop generating"
-          >
-            <Square size={16} />
-          </button>
-        ) : (
-          <div className="flex items-center gap-1">
-            <MicButton
-              state={speechState}
-              onClick={handleMicClick}
-              disabled={micDisabled}
-              reason={micReason}
-            />
+        <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+          <ModelModeSwitcher
+            selectedModel={selectedModel}
+            models={models}
+            routeMode={routeMode}
+            onSelectModel={setSelectedModel}
+            onSelectRouteMode={setRouteMode}
+            disabled={streamState.isStreaming || modelLoading}
+            variant="classic"
+          />
+          {isCurrentChatStreaming ? (
             <button
-              onClick={sendMessage}
-              disabled={streamState.isStreaming || !input.trim() || modelLoading || !selectedModel}
-              title={selectedModel ? 'Send message' : 'Pick a model first (⌘K)'}
-              className="p-2 rounded-xl transition-colors shrink-0 cursor-pointer disabled:opacity-30 disabled:cursor-default"
-              style={{
-                background: input.trim() ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
-                color: input.trim() ? 'var(--color-on-accent)' : 'var(--color-text-tertiary)',
-              }}
+              onClick={stopStreaming}
+              className="w-8 h-8 rounded-full flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+              style={{ background: 'var(--color-error)', color: 'var(--color-on-accent)' }}
+              title="Stop generating"
+              aria-label="Stop generating"
             >
-              <Send size={16} />
+              <Square size={14} />
             </button>
-          </div>
-        )}
+          ) : (
+            <>
+              <MicButton
+                state={speechState}
+                onClick={handleMicClick}
+                disabled={micDisabled}
+                reason={micReason}
+              />
+              <button
+                onClick={sendMessage}
+                disabled={!canSend}
+                title={selectedModel ? 'Send message' : 'Pick a model first (⌘K)'}
+                aria-label="Send message"
+                className="w-8 h-8 rounded-full flex items-center justify-center transition-colors shrink-0 cursor-pointer disabled:opacity-30 disabled:cursor-default"
+                style={{
+                  background: canSend ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
+                  color: canSend ? 'var(--color-on-accent)' : 'var(--color-text-tertiary)',
+                }}
+              >
+                <ArrowUp size={16} />
+              </button>
+            </>
+          )}
+        </div>
       </div>
       <div className="flex items-center justify-center mt-2 text-[11px]" style={{ color: 'var(--color-text-tertiary)' }}>
         <span>
           <kbd className="font-mono">Enter</kbd> to send &middot;{' '}
-          <kbd className="font-mono">Shift+Enter</kbd> for new line
+          <kbd className="font-mono">Shift+Enter</kbd> for new line &middot;{' '}
+          <kbd className="font-mono">Ctrl+V</kbd> paste screenshot
         </span>
       </div>
     </div>

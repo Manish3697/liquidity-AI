@@ -13,12 +13,34 @@ from pydantic import BaseModel, Field
 # ---------------------------------------------------------------------------
 
 
+class AttachmentPayload(BaseModel):
+    name: str
+    mime_type: Optional[str] = None
+    kind: Optional[str] = None
+    text: Optional[str] = None
+    base64: Optional[str] = None
+    size: Optional[int] = None
+
+
+class FileAnalyzeResponse(BaseModel):
+    filename: str
+    kind: str
+    mime_type: str = ""
+    size: int = 0
+    extracted_text: Optional[str] = None
+    image_base64: Optional[str] = None
+    truncated: bool = False
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+
+
 class ChatMessage(BaseModel):
     role: str
     content: str = ""
     name: Optional[str] = None
     tool_calls: Optional[List[Dict[str, Any]]] = None
     tool_call_id: Optional[str] = None
+    images: Optional[List[str]] = None
+    attachments: Optional[List[AttachmentPayload]] = None
 
 
 class ChatCompletionRequest(BaseModel):
@@ -28,6 +50,8 @@ class ChatCompletionRequest(BaseModel):
     max_tokens: int = 1024
     stream: bool = False
     tools: Optional[List[Dict[str, Any]]] = None
+    attachments: Optional[List[AttachmentPayload]] = None
+    route_mode: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------

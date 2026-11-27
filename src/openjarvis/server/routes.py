@@ -11,7 +11,7 @@ import weakref
 from dataclasses import replace
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
 
 from openjarvis.core.paths import get_config_dir
@@ -25,6 +25,7 @@ from openjarvis.server.models import (
     ChoiceMessage,
     ComplexityInfo,
     DeltaMessage,
+    FileAnalyzeResponse,
     ModelListResponse,
     ModelObject,
     StreamChoice,
@@ -237,7 +238,8 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                 from openjarvis.server.models import ChatMessage
 
                 new_msgs = []
-                for msg in enriched:
+                for idx, msg in enumerate(enriched):
+                    orig_msg = request_body.messages[idx] if idx < len(request_body.messages) else None
                     new_msgs.append(
                         ChatMessage(
                             role=msg.role.value,
@@ -256,6 +258,8 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                             ]
                             or None,
                             tool_call_id=getattr(msg, "tool_call_id", None),
+                            images=getattr(orig_msg, "images", None) if orig_msg and orig_msg.role == msg.role.value else None,
+                            attachments=getattr(orig_msg, "attachments", None) if orig_msg and orig_msg.role == msg.role.value else None,
                         )
                     )
                 request_body.messages = new_msgs
@@ -299,30 +303,119 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                 exc_info=True,
             )
 
-    # Fast path for simple questions (under 20 words, no file/code/web/terminal operations)
-    # Routes directly to Ollama qwen3:8b with think: false and without heavy tool schemas.
+    # Multimodal attachment extraction: fold CPU-extracted document context into
+    # the last user turn (capped for num_ctx=4096) and detect attached images.
     from openjarvis.core.fast_router import (
         FAST_MODEL,
         get_ollama_host,
         is_simple_question,
     )
+    from openjarvis.core.file_analyzer import (
+        is_vision_model,
+        prepare_attachment_payload,
+        select_vision_model,
+    )
 
     ollama_host = get_ollama_host(config)
+    attached_images, attached_doc_context = prepare_attachment_payload(
+        attachments=request_body.attachments,
+        messages=request_body.messages,
+    )
+    has_doc_attachments = bool(attached_doc_context)
+    has_any_attachments = bool(
+        attached_images
+        or has_doc_attachments
+        or request_body.attachments
+        or any(
+            getattr(m, "images", None) or getattr(m, "attachments", None)
+            for m in request_body.messages
+        )
+    )
+    if attached_doc_context:
+        last_user_msg = None
+        for m in reversed(request_body.messages):
+            if m.role == "user":
+                last_user_msg = m
+                break
+        if last_user_msg is not None:
+            existing_text = (last_user_msg.content or "").strip()
+            prefix = (
+                f"{existing_text}\n\n"
+                if existing_text
+                else "Analyze the attached file(s) concisely and accurately.\n\n"
+            )
+            last_user_msg.content = (
+                f"{prefix}[Attached File Context — Answer based on this extracted content]\n"
+                f"{attached_doc_context}"
+            )
+
     _target_engine = _resolve_target_engine(engine, model)
     _is_real_engine = (
         _target_engine is not None
         and type(_target_engine).__module__ == "openjarvis.engine.ollama"
     )
-    is_simple = (
-        _is_real_engine
-        and not request_body.tools
-        and is_simple_question(
-            query_text_for_complexity,
-            messages=request_body.messages,
+
+    # Vision routing: any attached/pasted image routes cleanly through local Ollama
+    # vision (gemma3:4b by default) while preserving the user's text model for later turns.
+    if attached_images and _is_real_engine and not request_body.tools:
+        try:
+            vision_model = (
+                model if is_vision_model(model) else await select_vision_model(ollama_host, preferred=model)
+            )
+            if request_body.stream:
+                return await _handle_vision_stream(
+                    request_body,
+                    attached_images,
+                    vision_model=vision_model,
+                    ollama_host=ollama_host,
+                    bus=getattr(request.app.state, "bus", None),
+                    memory_service=getattr(request.app.state, "memory_service", None),
+                    complexity_info=complexity_info,
+                )
+            return await _handle_vision_direct(
+                request_body,
+                attached_images,
+                vision_model=vision_model,
+                ollama_host=ollama_host,
+                bus=getattr(request.app.state, "bus", None),
+                memory_service=getattr(request.app.state, "memory_service", None),
+                complexity_info=complexity_info,
+            )
+        except Exception:
+            logging.getLogger("openjarvis.server").warning(
+                "Local vision routing failed, falling back",
+                exc_info=True,
+            )
+
+    route_mode = (request_body.route_mode or "auto").strip().lower()
+    raw_user_query = query_text_for_complexity
+    if route_mode == "deep":
+        is_simple = False
+    elif route_mode == "fast":
+        is_simple = bool(_is_real_engine and not request_body.tools and not attached_images)
+    else:
+        is_simple = (
+            _is_real_engine
+            and not request_body.tools
+            and is_simple_question(
+                raw_user_query,
+                messages=request_body.messages,
+                has_attachments=has_any_attachments,
+            )
         )
+
+    # Document-only analysis without explicit tool actions also uses direct
+    # no-tool inference so 4,200 chars + answer fit cleanly inside num_ctx=4096.
+    use_direct_doc_analysis = (
+        has_doc_attachments
+        and not attached_images
+        and route_mode != "deep"
+        and _is_real_engine
+        and not request_body.tools
+        and not _prompt_needs_tools(raw_user_query)
     )
 
-    if is_simple:
+    if is_simple or use_direct_doc_analysis:
         try:
             if request_body.stream:
                 return await _handle_fast_stream(
@@ -867,6 +960,171 @@ async def _handle_fast_stream(
                 full_content,
                 bus=bus,
                 source="server.chat.fast_stream",
+            )
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
+    )
+
+
+def _prompt_needs_tools(text: str) -> bool:
+    """Return True when a user prompt with an attached file explicitly asks for tool actions."""
+    from openjarvis.core.fast_router import _COMPILED_COMPLEX
+
+    lowered = (text or "").strip()
+    if not lowered:
+        return False
+    # Ignore bare extension matches in attached filename descriptions; look for action verbs
+    action_pat = re.compile(
+        r"\b(run\s+command|execute|in\s+powershell|in\s+terminal|browse|open\s+(?:url|website|chrome|notepad)|save\s+to\s+workspace|write_workspace_file|clipboard)\b",
+        re.IGNORECASE,
+    )
+    if action_pat.search(lowered):
+        return True
+    # Only flag _COMPILED_COMPLEX if explicitly requesting OS/web actions beyond reading attachment
+    return any(p.search(lowered) for p in _COMPILED_COMPLEX if "shell" in p.pattern or "browser" in p.pattern or "clipboard" in p.pattern)
+
+
+async def _handle_vision_direct(
+    req: ChatCompletionRequest,
+    images: list[str],
+    *,
+    vision_model: str,
+    ollama_host: str,
+    bus=None,
+    memory_service=None,
+    complexity_info=None,
+) -> ChatCompletionResponse:
+    """Handle a non-streaming vision turn through local Ollama multimodal /api/chat."""
+    from openjarvis.core.file_analyzer import generate_vision_reply
+
+    query_text = ""
+    for m in reversed(req.messages):
+        if m.role == "user" and m.content:
+            query_text = m.content
+            break
+
+    content = await generate_vision_reply(
+        req.messages,
+        images,
+        model=vision_model,
+        host=ollama_host,
+        temperature=req.temperature if req.temperature is not None else 0.4,
+        max_tokens=req.max_tokens if req.max_tokens is not None else 1024,
+    )
+
+    if content:
+        _record_completed_exchange(
+            memory_service,
+            query_text or "[image attachment]",
+            content,
+            bus=bus,
+            source="server.chat.vision_direct",
+        )
+
+    choice_msg = ChoiceMessage(role="assistant", content=content)
+    return ChatCompletionResponse(
+        model=vision_model,
+        choices=[Choice(message=choice_msg, finish_reason="stop")],
+        usage=UsageInfo(
+            prompt_tokens=len(query_text.split()),
+            completion_tokens=len(content.split()),
+            total_tokens=len(query_text.split()) + len(content.split()),
+        ),
+        complexity=complexity_info,
+    )
+
+
+async def _handle_vision_stream(
+    req: ChatCompletionRequest,
+    images: list[str],
+    *,
+    vision_model: str,
+    ollama_host: str,
+    bus=None,
+    memory_service=None,
+    complexity_info=None,
+):
+    """Stream a multimodal vision response from local Ollama (/api/chat)."""
+    import json as _json
+
+    from openjarvis.core.file_analyzer import stream_vision_reply
+
+    chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+    query_text = ""
+    for m in reversed(req.messages):
+        if m.role == "user" and m.content:
+            query_text = m.content
+            break
+
+    async def generate():
+        first_chunk = ChatCompletionChunk(
+            id=chunk_id,
+            model=vision_model,
+            choices=[StreamChoice(delta=DeltaMessage(role="assistant"))],
+        )
+        yield f"data: {first_chunk.model_dump_json()}\n\n"
+
+        full_content = ""
+        try:
+            async for token in stream_vision_reply(
+                req.messages,
+                images,
+                model=vision_model,
+                host=ollama_host,
+                temperature=req.temperature if req.temperature is not None else 0.4,
+                max_tokens=req.max_tokens if req.max_tokens is not None else 1024,
+            ):
+                full_content += token
+                chunk = ChatCompletionChunk(
+                    id=chunk_id,
+                    model=vision_model,
+                    choices=[StreamChoice(delta=DeltaMessage(content=token))],
+                )
+                yield f"data: {chunk.model_dump_json()}\n\n"
+        except Exception as exc:
+            logging.getLogger("openjarvis.server").error(
+                "Vision stream error: %s",
+                exc,
+                exc_info=True,
+            )
+            error_chunk = ChatCompletionChunk(
+                id=chunk_id,
+                model=vision_model,
+                choices=[
+                    StreamChoice(
+                        delta=DeltaMessage(content=f"\n\nError: {exc}"),
+                        finish_reason="stop",
+                    )
+                ],
+            )
+            yield f"data: {error_chunk.model_dump_json()}\n\n"
+            yield "data: [DONE]\n\n"
+            return
+
+        finish_data = ChatCompletionChunk(
+            id=chunk_id,
+            model=vision_model,
+            choices=[StreamChoice(delta=DeltaMessage(), finish_reason="stop")],
+        )
+        finish_dict = _json.loads(finish_data.model_dump_json())
+        finish_dict.setdefault("telemetry", {})
+        finish_dict["telemetry"]["engine"] = "ollama"
+        finish_dict["telemetry"]["vision_model"] = vision_model
+        if complexity_info is not None:
+            finish_dict["complexity"] = complexity_info.model_dump()
+        yield f"data: {_json.dumps(finish_dict)}\n\n"
+
+        if full_content:
+            _record_completed_exchange(
+                memory_service,
+                query_text or "[image attachment]",
+                full_content,
+                bus=bus,
+                source="server.chat.vision_stream",
             )
         yield "data: [DONE]\n\n"
 
@@ -1977,6 +2235,40 @@ async def security_scan():
             for r in results
         ],
     }
+
+
+@router.post("/v1/files/analyze", response_model=FileAnalyzeResponse)
+async def analyze_uploaded_file(file: UploadFile = File(...)):
+    """Extract text/tables from documents on CPU or base64-encode images for local vision."""
+    from openjarvis.core.file_analyzer import MAX_UPLOAD_BYTES, analyze_uploaded_bytes
+
+    filename = (file.filename or "upload.txt").strip() or "upload.txt"
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MB upload limit",
+        )
+
+    try:
+        result = await asyncio.to_thread(
+            analyze_uploaded_bytes,
+            filename,
+            raw_bytes,
+            file.content_type,
+        )
+    except Exception as exc:
+        logging.getLogger("openjarvis.server").warning(
+            "Failed to analyze uploaded file %s: %s",
+            filename,
+            exc,
+            exc_info=True,
+        )
+        raise HTTPException(status_code=422, detail=f"Could not parse file '{filename}': {exc}") from exc
+
+    return FileAnalyzeResponse(**result)
 
 
 __all__ = ["router"]

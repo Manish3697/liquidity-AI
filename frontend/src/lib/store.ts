@@ -240,6 +240,8 @@ interface AppState {
   viewMode: 'hud' | 'classic';
   setViewMode: (mode: 'hud' | 'classic') => void;
   toggleViewMode: () => void;
+  routeMode: 'auto' | 'fast' | 'deep';
+  setRouteMode: (mode: 'auto' | 'fast' | 'deep') => void;
 
   // Data sources (cached between visits to avoid empty-state flicker)
   cachedConnectors: CachedConnector[] | null;
@@ -302,6 +304,7 @@ export const useAppStore = create<AppState>((set, get) => {
     sidebarOpen: true,
     systemPanelOpen: true,
     viewMode: (localStorage.getItem('liquidity-view-mode') as 'hud' | 'classic') || 'hud',
+    routeMode: (localStorage.getItem('liquidity-route-mode') as 'auto' | 'fast' | 'deep') || 'auto',
 
     optInEnabled: false,
     optInDisplayName: '',
@@ -584,6 +587,12 @@ export const useAppStore = create<AppState>((set, get) => {
         localStorage.setItem('liquidity-view-mode', next);
       } catch {}
       set({ viewMode: next });
+    },
+    setRouteMode: (mode: 'auto' | 'fast' | 'deep') => {
+      try {
+        localStorage.setItem('liquidity-route-mode', mode);
+      } catch {}
+      set({ routeMode: mode });
     },
 
     // ── Agents ─────────────────────────────────────────────────────

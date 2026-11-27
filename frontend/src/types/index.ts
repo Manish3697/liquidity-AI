@@ -115,11 +115,54 @@ export interface LiveEnergyMetrics {
   duration_s: number;
 }
 
+export type RouteMode = 'auto' | 'fast' | 'deep';
+
+export type AttachmentKind =
+  | 'image'
+  | 'pdf'
+  | 'docx'
+  | 'xlsx'
+  | 'csv'
+  | 'json'
+  | 'code'
+  | 'text';
+
+export interface AttachedFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  kind: AttachmentKind;
+  size: number;
+  previewUrl?: string;
+  base64?: string;
+  extractedText?: string;
+  truncated?: boolean;
+  status: 'processing' | 'ready' | 'error';
+  error?: string;
+}
+
+export interface AttachmentPayload {
+  name: string;
+  mime_type?: string;
+  kind?: string;
+  text?: string;
+  base64?: string;
+  size?: number;
+}
+
+export interface ChatMessageAttachment {
+  name: string;
+  kind: string;
+  previewUrl?: string;
+  size?: number;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   timestamp: number;
+  attachments?: ChatMessageAttachment[];
   toolCalls?: ToolCallInfo[];
   researchTraces?: ResearchSearchTrace[];
   researchSources?: ResearchSource[];

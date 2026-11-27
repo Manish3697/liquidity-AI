@@ -6,6 +6,7 @@ import { serializeToolCallArguments } from './tool-call';
 import { engineFromCompletionChunk, resolveChatEngine } from './chat-telemetry';
 import { useTtsStore } from './tts';
 import type {
+  AttachedFile,
   ChatMessage,
   MessageTelemetry,
   ResearchSearchTrace,
@@ -13,6 +14,7 @@ import type {
   TokenUsage,
   ToolCallInfo,
 } from '../types';
+import { collectImageBase64, toAttachmentPayloads } from './attachments';
 
 let activeController: AbortController | null = null;
 let activeTimer: ReturnType<typeof setInterval> | null = null;
@@ -30,11 +32,15 @@ export function stopChatStream(): void {
   useTtsStore.getState().stop();
 }
 
-export async function sendChatMessage(content: string): Promise<void> {
+export async function sendChatMessage(
+  content: string,
+  options?: { attachments?: AttachedFile[] },
+): Promise<void> {
   const text = content.trim();
   const state = useAppStore.getState();
+  const readyAttachments = (options?.attachments ?? []).filter((f) => f.status === 'ready');
 
-  if (!text || state.streamState.isStreaming) return;
+  if ((!text && readyAttachments.length === 0) || state.streamState.isStreaming) return;
   if (!state.selectedModel) {
     toast.error('Pick a model first (⌘K)');
     return;
@@ -45,20 +51,40 @@ export async function sendChatMessage(content: string): Promise<void> {
     convId = state.createConversation(state.selectedModel);
   }
 
+  const displayText =
+    text ||
+    `Analyze attached file${readyAttachments.length > 1 ? 's' : ''}: ${readyAttachments.map((f) => f.name).join(', ')}`;
+  const attachedImages = collectImageBase64(readyAttachments);
+  const attachmentPayloads = toAttachmentPayloads(readyAttachments);
+
   const userMsg: ChatMessage = {
     id: generateId(),
     role: 'user',
-    content: text,
+    content: displayText,
     timestamp: Date.now(),
+    ...(readyAttachments.length > 0
+      ? {
+          attachments: readyAttachments.map((f) => ({
+            name: f.name,
+            kind: f.kind,
+            previewUrl: f.previewUrl,
+            size: f.size,
+          })),
+        }
+      : {}),
   };
   state.addMessage(convId, userMsg);
 
   // Build API messages
   const currentMessages = useAppStore.getState().messages;
-  const apiMessages = currentMessages.map((m) => ({
-    role: m.role,
-    content: m.content,
-  }));
+  const apiMessages = currentMessages.map((m, idx) => {
+    const isLast = idx === currentMessages.length - 1;
+    return {
+      role: m.role,
+      content: m.content,
+      ...(isLast && attachedImages.length > 0 ? { images: attachedImages } : {}),
+    };
+  });
 
   const assistantMsg: ChatMessage = {
     id: generateId(),
@@ -219,6 +245,8 @@ export async function sendChatMessage(content: string): Promise<void> {
           stream: true,
           temperature: state.settings.temperature,
           max_tokens: state.settings.maxTokens,
+          ...(attachmentPayloads.length > 0 ? { attachments: attachmentPayloads } : {}),
+          route_mode: state.routeMode,
         },
         controller.signal,
       )) {

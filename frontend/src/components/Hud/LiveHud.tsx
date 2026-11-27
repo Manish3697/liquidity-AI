@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { Mic, MicOff, Square, Send, Volume2, Loader2, Radio } from 'lucide-react';
+import { Mic, MicOff, Square, ArrowUp, Plus, Volume2, Loader2, Radio } from 'lucide-react';
+import { toast } from 'sonner';
 import { HologramCore, type HologramState } from '../HologramCore';
 import { useSpeech } from '../../hooks/useSpeech';
 import { useAudioVisualizer } from '../../hooks/useAudioVisualizer';
@@ -7,9 +8,19 @@ import { useAppStore } from '../../lib/store';
 import { useTtsStore } from '../../lib/tts';
 import { sendChatMessage, stopChatStream } from '../../lib/chat-sender';
 import { stripStreamingThinkTags, stripThinkTags } from '../../lib/message-text';
+import {
+  ACCEPTED_FILE_TYPES,
+  extractClipboardOrDropFiles,
+  inferAttachmentKind,
+  processPickedFile,
+} from '../../lib/attachments';
+import { AttachmentChipList, ModelModeSwitcher } from '../PromptControls';
+import type { AttachedFile } from '../../types';
 
 export function LiveHud() {
   const [inputText, setInputText] = useState('');
+  const [attachments, setAttachments] = useState<AttachedFile[]>([]);
+  const [isDragging, setIsDragging] = useState(false);
   const [isHandsFree, setIsHandsFree] = useState<boolean>(() => {
     try {
       return localStorage.getItem('liquidity-hands-free') === 'true';
@@ -18,6 +29,7 @@ export function LiveHud() {
     }
   });
   const inputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const resumeTimerRef = useRef<number | null>(null);
   const isHandsFreeRef = useRef(isHandsFree);
   isHandsFreeRef.current = isHandsFree;
@@ -25,7 +37,11 @@ export function LiveHud() {
   const messages = useAppStore((s) => s.messages);
   const streamState = useAppStore((s) => s.streamState);
   const activeId = useAppStore((s) => s.activeId);
+  const models = useAppStore((s) => s.models);
   const selectedModel = useAppStore((s) => s.selectedModel);
+  const setSelectedModel = useAppStore((s) => s.setSelectedModel);
+  const routeMode = useAppStore((s) => s.routeMode);
+  const setRouteMode = useAppStore((s) => s.setRouteMode);
   const modelLoading = useAppStore((s) => s.modelLoading);
 
   const ttsState = useTtsStore((s) => s.state);
@@ -161,14 +177,81 @@ export function LiveHud() {
   const stopAllRef = useRef(stopAll);
   stopAllRef.current = stopAll;
 
-  // Handle sending text input
+  const handleFiles = useCallback(async (fileList: File[]) => {
+    if (!fileList.length) return;
+    const placeholders: AttachedFile[] = fileList.map((f, idx) => ({
+      id: `hud-pending-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      name: f.name || `pasted-image-${Date.now()}.png`,
+      mimeType: f.type || 'application/octet-stream',
+      kind: inferAttachmentKind(f.name || 'clipboard-image.png', f.type || ''),
+      size: f.size,
+      status: 'processing',
+    }));
+    setAttachments((prev) => [...prev, ...placeholders]);
+
+    await Promise.all(
+      fileList.map(async (file, idx) => {
+        const placeholderId = placeholders[idx].id;
+        const processed = await processPickedFile(file);
+        if (processed.status === 'error' && processed.error) {
+          toast.error(`${file.name}: ${processed.error}`);
+        }
+        setAttachments((prev) =>
+          prev.map((item) => (item.id === placeholderId ? { ...processed, id: placeholderId } : item)),
+        );
+      }),
+    );
+  }, []);
+
+  const handleFileInputChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const files = e.target.files ? Array.from(e.target.files) : [];
+      e.target.value = '';
+      if (files.length) void handleFiles(files);
+    },
+    [handleFiles],
+  );
+
+  const handlePaste = useCallback(
+    (e: React.ClipboardEvent<HTMLInputElement>) => {
+      const files = extractClipboardOrDropFiles(e.clipboardData);
+      if (files.length > 0) {
+        e.preventDefault();
+        void handleFiles(files);
+      }
+    },
+    [handleFiles],
+  );
+
+  const handleDrop = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      setIsDragging(false);
+      const files = extractClipboardOrDropFiles(e.dataTransfer);
+      if (files.length > 0) void handleFiles(files);
+    },
+    [handleFiles],
+  );
+
+  const removeAttachment = useCallback((id: string) => {
+    setAttachments((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  // Handle sending text + attached files
   const handleSend = useCallback(() => {
     const text = inputText.trim();
-    if (!text || isStreaming) return;
+    const readyAttachments = attachments.filter((f) => f.status === 'ready');
+    const isProcessing = attachments.some((f) => f.status === 'processing');
+    if (isProcessing) {
+      toast.info('Reading attached file...');
+      return;
+    }
+    if ((!text && readyAttachments.length === 0) || isStreaming) return;
     clearResumeTimer();
     setInputText('');
-    void sendChatMessage(text);
-  }, [inputText, isStreaming, clearResumeTimer]);
+    setAttachments([]);
+    void sendChatMessage(text, { attachments: readyAttachments });
+  }, [inputText, attachments, isStreaming, clearResumeTimer]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {
@@ -367,106 +450,171 @@ export function LiveHud() {
           </div>
         )}
 
-        {/* Monochrome Control Bar */}
         <div
-          className="flex items-center gap-2 rounded-2xl px-3 py-2 backdrop-blur-md transition-all duration-300"
-          style={{
-            background: '#141417',
-            border: '1px solid rgba(255, 255, 255, 0.08)',
+          className="w-full"
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDragging(true);
           }}
+          onDragLeave={() => setIsDragging(false)}
+          onDrop={handleDrop}
         >
-          {/* Single-click Mic Button */}
-          <button
-            onClick={toggleMic}
-            disabled={isTranscribing}
-            aria-label={isRecording ? 'Stop and send recording' : 'Start voice input'}
-            className="relative p-2.5 rounded-xl transition-all cursor-pointer flex items-center justify-center shrink-0"
-            style={{
-              background: isRecording ? '#FFFFFF' : 'rgba(255, 255, 255, 0.08)',
-              color: isRecording ? '#09090B' : '#FFFFFF',
-              border: '1px solid rgba(255, 255, 255, 0.12)',
-            }}
-            title={isRecording ? 'Stop & send (Space)' : 'Tap once to speak (auto-sends on 2.5s silence)'}
-          >
-            {isTranscribing ? (
-              <Loader2 size={18} className="animate-spin" />
-            ) : isRecording ? (
-              <MicOff size={18} />
-            ) : (
-              <Mic size={18} />
-            )}
-          </button>
-
-          {/* Hands-Free Continuous Conversation Toggle */}
-          <button
-            onClick={toggleHandsFree}
-            aria-pressed={isHandsFree}
-            aria-label="HANDS-FREE"
-            className="relative px-2.5 py-2 rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shrink-0 text-[11px] font-mono tracking-wider"
-            style={{
-              background: isHandsFree ? '#FFFFFF' : 'transparent',
-              border: '1px solid rgba(255, 255, 255, 0.08)',
-              color: isHandsFree ? '#09090B' : '#A1A1AA',
-            }}
-            title={
-              isHandsFree
-                ? 'Hands-Free: ON (resumes listening 500ms after AI finishes speaking)'
-                : 'Hands-Free: OFF (click to enable continuous voice loop)'
-            }
-          >
-            <Radio size={14} className={isHandsFree ? 'animate-pulse' : ''} />
-            <span className="hidden xl:inline">HANDS-FREE</span>
-          </button>
-
-          {/* Monochrome Text Input */}
+          <AttachmentChipList attachments={attachments} onRemove={removeAttachment} variant="hud" />
           <input
-            ref={inputRef}
-            type="text"
-            value={inputText}
-            onChange={(e) => setInputText(e.target.value)}
-            onKeyDown={handleKeyDown}
-            disabled={isStreaming || modelLoading}
-            placeholder={
-              isRecording
-                ? 'Listening — pause 2.5s to send...'
-                : selectedModel
-                  ? 'Message Liquidity AI...'
-                  : 'Select model first (⌘K)...'
-            }
-            className="flex-1 min-w-0 bg-transparent outline-none text-sm font-sans placeholder:text-[#71717A]"
-            style={{ color: '#FFFFFF' }}
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept={ACCEPTED_FILE_TYPES}
+            onChange={handleFileInputChange}
+            className="hidden"
+            data-testid="hud-file-picker-input"
           />
 
-          {/* Stop / Send Action */}
-          {isStreaming || isTtsSpeaking || isRecording ? (
+          {/* Monochrome Control Bar */}
+          <div
+            className="flex flex-wrap items-center gap-1.5 rounded-2xl px-2.5 py-2 backdrop-blur-md transition-all duration-300"
+            style={{
+              background: '#141417',
+              border: isDragging
+                ? '1px dashed rgba(255, 184, 77, 0.7)'
+                : '1px solid rgba(255, 255, 255, 0.08)',
+            }}
+          >
+            {/* Left + Attach Button */}
             <button
-              onClick={stopAll}
-              aria-label="Stop / Cancel"
-              className="p-2 rounded-xl transition-colors shrink-0 cursor-pointer"
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={isStreaming || modelLoading}
+              data-testid="attach-file-btn"
+              aria-label="Attach files or images"
+              title="Attach image, PDF, Word, Excel, CSV, or code file (or Ctrl+V screenshot)"
+              className="w-8 h-8 rounded-full transition-colors cursor-pointer flex items-center justify-center shrink-0 disabled:opacity-40"
               style={{
-                background: 'rgba(255, 255, 255, 0.14)',
-                color: '#FFFFFF',
+                background: 'rgba(255, 255, 255, 0.08)',
+                color: '#FFD166',
+                border: '1px solid rgba(255, 184, 77, 0.25)',
+              }}
+            >
+              <Plus size={16} />
+            </button>
+
+            {/* Single-click Mic Button */}
+            <button
+              onClick={toggleMic}
+              disabled={isTranscribing}
+              aria-label={isRecording ? 'Stop and send recording' : 'Start voice input'}
+              className="relative p-2 rounded-xl transition-all cursor-pointer flex items-center justify-center shrink-0"
+              style={{
+                background: isRecording ? '#FFFFFF' : 'rgba(255, 255, 255, 0.08)',
+                color: isRecording ? '#09090B' : '#FFFFFF',
                 border: '1px solid rgba(255, 255, 255, 0.12)',
               }}
-              title="Stop / Cancel (Esc)"
+              title={isRecording ? 'Stop & send (Space)' : 'Tap once to speak (auto-sends on 2.5s silence)'}
             >
-              <Square size={16} />
+              {isTranscribing ? (
+                <Loader2 size={17} className="animate-spin" />
+              ) : isRecording ? (
+                <MicOff size={17} />
+              ) : (
+                <Mic size={17} />
+              )}
             </button>
-          ) : (
+
+            {/* Hands-Free Continuous Conversation Toggle */}
             <button
-              onClick={handleSend}
-              disabled={!inputText.trim() || isStreaming || modelLoading}
-              aria-label="Send"
-              className="p-2 rounded-xl transition-colors shrink-0 cursor-pointer disabled:opacity-30 disabled:cursor-default"
+              onClick={toggleHandsFree}
+              aria-pressed={isHandsFree}
+              aria-label="HANDS-FREE"
+              className="relative px-2 py-1.5 rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shrink-0 text-[11px] font-mono tracking-wider"
               style={{
-                background: inputText.trim() ? '#FFFFFF' : 'rgba(255, 255, 255, 0.06)',
-                color: inputText.trim() ? '#09090B' : '#A1A1AA',
+                background: isHandsFree ? '#FFFFFF' : 'transparent',
+                border: '1px solid rgba(255, 255, 255, 0.08)',
+                color: isHandsFree ? '#09090B' : '#A1A1AA',
               }}
-              title="Send (Enter)"
+              title={
+                isHandsFree
+                  ? 'Hands-Free: ON (resumes listening 500ms after AI finishes speaking)'
+                  : 'Hands-Free: OFF (click to enable continuous voice loop)'
+              }
             >
-              <Send size={16} />
+              <Radio size={13} className={isHandsFree ? 'animate-pulse' : ''} />
+              <span className="hidden xl:inline">HANDS-FREE</span>
             </button>
-          )}
+
+            {/* Monochrome Text Input */}
+            <input
+              ref={inputRef}
+              type="text"
+              value={inputText}
+              onChange={(e) => setInputText(e.target.value)}
+              onKeyDown={handleKeyDown}
+              onPaste={handlePaste}
+              disabled={isStreaming || modelLoading}
+              placeholder={
+                isRecording
+                  ? 'Listening — pause 2.5s to send...'
+                  : selectedModel
+                    ? 'Message Liquidity AI or Ctrl+V screenshot...'
+                    : 'Select model first (⌘K)...'
+              }
+              className="flex-1 min-w-[140px] bg-transparent outline-none text-sm font-sans placeholder:text-[#71717A]"
+              style={{ color: '#FFFFFF' }}
+            />
+
+            {/* Right Inline Model/Mode Switcher & Circular Stop/Send */}
+            <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+              <ModelModeSwitcher
+                selectedModel={selectedModel}
+                models={models}
+                routeMode={routeMode}
+                onSelectModel={setSelectedModel}
+                onSelectRouteMode={setRouteMode}
+                disabled={isStreaming || modelLoading}
+                variant="hud"
+              />
+
+            {isStreaming || isTtsSpeaking || isRecording ? (
+              <button
+                onClick={stopAll}
+                aria-label="Stop / Cancel"
+                className="w-8 h-8 rounded-full flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+                style={{
+                  background: 'rgba(255, 255, 255, 0.16)',
+                  color: '#FFFFFF',
+                  border: '1px solid rgba(255, 255, 255, 0.14)',
+                }}
+                title="Stop / Cancel (Esc)"
+              >
+                <Square size={14} />
+              </button>
+            ) : (
+              <button
+                onClick={handleSend}
+                disabled={
+                  (!inputText.trim() && !attachments.some((f) => f.status === 'ready')) ||
+                  attachments.some((f) => f.status === 'processing') ||
+                  isStreaming ||
+                  modelLoading
+                }
+                aria-label="Send"
+                className="w-8 h-8 rounded-full flex items-center justify-center transition-colors shrink-0 cursor-pointer disabled:opacity-30 disabled:cursor-default"
+                style={{
+                  background:
+                    inputText.trim() || attachments.some((f) => f.status === 'ready')
+                      ? '#FFB84D'
+                      : 'rgba(255, 255, 255, 0.08)',
+                  color:
+                    inputText.trim() || attachments.some((f) => f.status === 'ready')
+                      ? '#09090B'
+                      : '#A1A1AA',
+                }}
+                title="Send (Enter)"
+              >
+                <ArrowUp size={16} />
+              </button>
+            )}
+            </div>
+          </div>
         </div>
 
         {/* Keyboard shortcut hints */}
