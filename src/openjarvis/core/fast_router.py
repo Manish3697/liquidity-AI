@@ -15,11 +15,18 @@ from typing import Any, AsyncIterator, Sequence
 
 import httpx
 
+try:
+    import psutil
+except ImportError:
+    psutil = None  # type: ignore[assignment]
+
 logger = logging.getLogger("openjarvis.fast_router")
 
 FAST_MODEL = "qwen3:8b"
+BATTERY_FAST_MODEL = "qwen3.5:2b"
 DEFAULT_OLLAMA_HOST = "http://localhost:11434"
 DEFAULT_NUM_CTX = 4096
+DEFAULT_NUM_THREAD = 6
 FAST_DIRECT = "FAST_DIRECT"
 AGENTIC_DEEP = "AGENTIC_DEEP"
 
@@ -64,10 +71,11 @@ _COMPLEX_PATTERNS = [
     r"(?:^|\s)[a-zA-Z]:(?:\\|/|\b)",
     r"\b(system\s+(?:info|status|stats|health|specs|usage|memory)|my\s+system)\b",
     r"\b(notepad|calculator|calc|explorer|file\s+explorer|mspaint|paint|windows\s+terminal|taskmgr|task\s+manager|vscode|vs\s*code|chrome)\b",
-    r"\b(find|locate|check|see|show|inspect|list|search\s+for)\s+(a\s+|an\s+|my\s+|the\s+)?(local\s+)?(file|files|folder|folders|directory|document|note|notes|app|application|program|drive|storage|disk|desktop|downloads|documents|pc|computer|system|ram|cpu|battery)\b",
-    r"\b(open|launch|start|visit|go\s+to|check)\s+(a\s+|an\s+|my\s+|the\s+)?(local\s+)?(file|files|folder|folders|directory|app|application|program|notepad|calculator|calc|explorer|code|chrome|mspaint|paint|wt|taskmgr|website|site|url|page)\b",
-    r"\b(write|create|save|update|make)\s+(a\s+|an\s+|my\s+)?(test\s+)?(note|notes|file|markdown|csv|json|script|memo|todo|checklist)\b",
-    r"\b(find_local_file|find_largest_files|open_file_or_app|write_workspace_file|clipboard_tool|get_system_info|nex_browse_task|browser_action)\b",
+    r"\b(excel|xlsx|word|docx|pdf|spreadsheet|workbook|worksheet|cell|report)\b",
+    r"\b(find|locate|check|see|show|inspect|list|search\s+for)\s+(a\s+|an\s+|my\s+|the\s+)?(local\s+)?(file|files|folder|folders|directory|document|note|notes|app|application|program|drive|storage|disk|desktop|downloads|documents|pc|computer|system|ram|cpu|battery|spreadsheet|workbook|sheet|pdf|report)\b",
+    r"\b(open|launch|start|visit|go\s+to|check|read|edit|create|make|generate|write|update)\s+(a\s+|an\s+|my\s+|the\s+)?(local\s+)?(file|files|folder|folders|directory|app|application|program|notepad|calculator|calc|explorer|code|chrome|mspaint|paint|wt|taskmgr|website|site|url|page|excel|xlsx|word|docx|pdf|spreadsheet|sheet|workbook|report|document)\b",
+    r"\b(write|create|save|update|make)\s+(a\s+|an\s+|my\s+)?(test\s+)?(note|notes|file|markdown|csv|json|script|memo|todo|checklist|excel|xlsx|word|docx|pdf|spreadsheet|workbook|report|document)\b",
+    r"\b(find_local_file|find_largest_files|open_file_or_app|write_workspace_file|clipboard_tool|get_system_info|nex_browse_task|browser_action|read_office_file|edit_excel_file|create_excel_file|create_document_file)\b",
     r"\b(largest\s+(?:files?|folders?|directories)|biggest\s+(?:files?|folders?)|filling\s+(?:up\s+)?(?:the\s+)?(?:disk|drive|storage)|fills\s+(?:the\s+)?storage)\b",
     # Web search / browsing / URLs
     r"\b(search\s+(the\s+)?web|web\s+search|google|browse|browser|website|url|look\s+up\s+online|search\s+online|find\s+online)\b",
@@ -189,6 +197,39 @@ def classify_route(
     )
 
 
+def resolve_power_aware_model(
+    requested_model: str | None,
+    route_mode: str = "auto",
+) -> tuple[str, bool]:
+    """Select active model with automatic battery power protection in Auto mode.
+
+    When running unplugged on battery (``power_plugged is False``) in ``auto``
+    mode and targeting the heavier default ``qwen3:8b``, automatically step
+    down to ``qwen3.5:2b`` (~2.3 GB VRAM) to prevent thermal/power throttling.
+    Returns ``(effective_model, battery_saver_active)``.
+    """
+    model = (requested_model or "").strip() or FAST_MODEL
+    mode = (route_mode or "auto").strip().lower()
+    if mode != "auto":
+        return model, False
+
+    if model not in (FAST_MODEL, "default"):
+        return model, False
+
+    if psutil is None:
+        return model, False
+
+    try:
+        bat = psutil.sensors_battery()
+    except Exception:
+        bat = None
+
+    if bat is not None and bat.power_plugged is False:
+        return BATTERY_FAST_MODEL, True
+
+    return model, False
+
+
 def get_ollama_host(config: Any = None) -> str:
     """Resolve the Ollama host URL from config or environment."""
     if config is not None:
@@ -258,6 +299,7 @@ async def stream_fast_reply(
             "temperature": temperature,
             "num_predict": max_tokens,
             "num_ctx": DEFAULT_NUM_CTX,
+            "num_thread": DEFAULT_NUM_THREAD,
         },
     }
 
@@ -323,11 +365,15 @@ async def generate_fast_reply(
 
 __all__ = [
     "AGENTIC_DEEP",
+    "BATTERY_FAST_MODEL",
+    "DEFAULT_NUM_CTX",
+    "DEFAULT_NUM_THREAD",
     "FAST_DIRECT",
     "FAST_MODEL",
     "classify_route",
     "is_simple_question",
     "get_ollama_host",
+    "resolve_power_aware_model",
     "stream_fast_reply",
     "generate_fast_reply",
 ]

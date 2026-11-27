@@ -189,6 +189,8 @@ def _ollama_context_cleanup(text: str) -> str:
         "options": {
             "temperature": 0.0,
             "num_predict": 80,
+            "num_ctx": 4096,
+            "num_thread": 6,
         },
         "messages": [
             {"role": "system", "content": _AUTOCORRECT_SYSTEM_PROMPT},
@@ -234,29 +236,130 @@ def _normalize_transcript(text: str, *, use_llm: bool = True) -> str:
     return _apply_phonetic_and_fuzzy_fixes(layer2)
 
 
+_STT_MODEL_NAME = "base.en"
+_stt_device: Optional[str] = None
+_stt_compute_type: Optional[str] = None
+_stt_cpu_threads: int = 4
+_stt_fallback_reason: Optional[str] = None
+_last_stt_latency_ms: Optional[float] = None
+
+
+_cuda_dll_handles: list = []
+
+
+def _register_windows_cuda_dll_dirs() -> None:
+    """Ensure local CUDA 12 runtime DLLs (e.g. Ollama cuda_v12) are discoverable on Windows."""
+    if os.name != "nt":
+        return
+    candidates: list[Path] = []
+    local_app = os.environ.get("LOCALAPPDATA")
+    if local_app:
+        candidates.append(Path(local_app) / "Programs" / "Ollama" / "lib" / "ollama" / "cuda_v12")
+    candidates.append(Path.home() / "AppData" / "Local" / "Programs" / "Ollama" / "lib" / "ollama" / "cuda_v12")
+
+    cuda_path = os.environ.get("CUDA_PATH")
+    if cuda_path:
+        candidates.append(Path(cuda_path) / "bin")
+
+    seen: set[str] = set()
+    current_path = os.environ.get("PATH", "")
+    for d in candidates:
+        key = str(d).lower()
+        if key in seen or not d.is_dir():
+            continue
+        seen.add(key)
+        if hasattr(os, "add_dll_directory"):
+            try:
+                _cuda_dll_handles.append(os.add_dll_directory(str(d)))  # type: ignore[attr-defined]
+            except OSError:
+                pass
+        if str(d) not in current_path:
+            current_path = f"{d}{os.pathsep}{current_path}"
+    os.environ["PATH"] = current_path
+
+
+def _detect_cuda_available() -> bool:
+    """Return True when CUDA is available to CTranslate2 or PyTorch."""
+    _register_windows_cuda_dll_dirs()
+    try:
+        import ctranslate2
+
+        if ctranslate2.get_cuda_device_count() > 0:
+            return True
+    except Exception:
+        pass
+    try:
+        import torch  # type: ignore[import-not-found]
+
+        if torch.cuda.is_available():
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _load_whisper_cpu():
+    from faster_whisper import WhisperModel
+
+    global _whisper_model, _stt_device, _stt_compute_type, _stt_cpu_threads
+    logger.info("Loading faster-whisper %s on CPU (int8, 4 threads, 0 VRAM)...", _STT_MODEL_NAME)
+    _whisper_model = WhisperModel(
+        _STT_MODEL_NAME,
+        device="cpu",
+        compute_type="int8",
+        cpu_threads=4,
+    )
+    _stt_device = "cpu"
+    _stt_compute_type = "int8"
+    _stt_cpu_threads = 4
+    return _whisper_model
+
+
 def get_whisper_model():
-    """Lazy-load the Faster-Whisper small model on CPU using int8 quantization and 6 threads."""
-    global _whisper_model
+    """Lazy-load Faster-Whisper base.en on RTX 4050 CUDA (float16) with safe CPU int8 fallback."""
+    global _whisper_model, _stt_device, _stt_compute_type, _stt_cpu_threads, _stt_fallback_reason
     if _whisper_model is None:
         with _whisper_lock:
             if _whisper_model is None:
                 from faster_whisper import WhisperModel
 
-                logger.info(
-                    "Loading faster-whisper small on CPU (int8, 6 threads, 0 VRAM)..."
-                )
-                _whisper_model = WhisperModel(
-                    "small",
-                    device="cpu",
-                    compute_type="int8",
-                    cpu_threads=6,
-                )
-                logger.info("Faster-whisper small ready on CPU.")
+                if _detect_cuda_available():
+                    try:
+                        logger.info(
+                            "Loading faster-whisper %s on CUDA (float16, ~320 MB VRAM)...",
+                            _STT_MODEL_NAME,
+                        )
+                        _whisper_model = WhisperModel(
+                            _STT_MODEL_NAME,
+                            device="cuda",
+                            compute_type="float16",
+                        )
+                        _stt_device = "cuda"
+                        _stt_compute_type = "float16"
+                        _stt_cpu_threads = 0
+                        _stt_fallback_reason = None
+                        logger.info("Faster-whisper %s ready on CUDA (float16).", _STT_MODEL_NAME)
+                        return _whisper_model
+                    except Exception as exc:
+                        _stt_fallback_reason = str(exc)
+                        logger.warning(
+                            "CUDA faster-whisper init failed (%s); falling back cleanly to CPU int8",
+                            exc,
+                        )
+                else:
+                    _stt_fallback_reason = "No CUDA device detected"
+
+                _load_whisper_cpu()
+                logger.info("Faster-whisper %s ready on CPU (int8).", _STT_MODEL_NAME)
     return _whisper_model
 
 
 def transcribe_audio_file(file_path: str, language: str = "en") -> str:
-    """Transcribe an audio file using Faster-Whisper small on CPU and normalize output."""
+    """Transcribe an audio file using Faster-Whisper (CUDA float16 or CPU fallback)."""
+    global _stt_fallback_reason, _last_stt_latency_ms
+    import time
+
+    started = time.perf_counter()
     model = get_whisper_model()
     kwargs = {
         "language": language if language != "auto" else None,
@@ -266,12 +369,29 @@ def transcribe_audio_file(file_path: str, language: str = "en") -> str:
         "hotwords": _WHISPER_HOTWORDS,
         "temperature": 0.0,
     }
+
+    def _run_transcribe(active_model):
+        call_kw = dict(kwargs)
+        try:
+            segs, _ = active_model.transcribe(file_path, **call_kw)
+        except TypeError:
+            call_kw.pop("hotwords", None)
+            segs, _ = active_model.transcribe(file_path, **call_kw)
+        return " ".join(s.text.strip() for s in segs if s.text).strip()
+
     try:
-        segments, _ = model.transcribe(file_path, **kwargs)
-    except TypeError:
-        kwargs.pop("hotwords", None)
-        segments, _ = model.transcribe(file_path, **kwargs)
-    raw_text = " ".join(s.text.strip() for s in segments if s.text).strip()
+        raw_text = _run_transcribe(model)
+    except Exception as exc:
+        if _stt_device == "cuda":
+            _stt_fallback_reason = f"CUDA runtime fallback: {exc}"
+            logger.warning("CUDA transcription error (%s); retrying on CPU int8", exc)
+            with _whisper_lock:
+                cpu_model = _load_whisper_cpu()
+            raw_text = _run_transcribe(cpu_model)
+        else:
+            raise
+
+    _last_stt_latency_ms = round((time.perf_counter() - started) * 1000.0, 1)
     return _normalize_transcript(raw_text)
 
 
@@ -467,7 +587,11 @@ async def audio_speech(req: SpeechRequest):
 
 @router.get("/health")
 async def audio_health():
-    """Report offline STT and TTS health and configuration."""
+    """Report hybrid CUDA/CPU STT and CPU-only TTS health and VRAM allocation."""
+    cuda_detected = _detect_cuda_available()
+    active_device = _stt_device or ("cuda" if cuda_detected else "cpu")
+    active_compute = _stt_compute_type or ("float16" if active_device == "cuda" else "int8")
+    estimated_vram_mb = 320 if active_device == "cuda" else 0
     kokoro_available = (
         _kokoro_dir / "kokoro-v1.0.onnx"
     ).exists() and get_kokoro_tts() is not None
@@ -475,18 +599,30 @@ async def audio_health():
         "status": "ok",
         "stt": {
             "backend": "faster-whisper",
-            "model": "small",
-            "device": "cpu",
-            "compute_type": "int8",
-            "cpu_threads": 6,
+            "model": _STT_MODEL_NAME,
+            "device": active_device,
+            "compute_type": active_compute,
+            "cuda_available": cuda_detected,
+            "cpu_threads": 0 if active_device == "cuda" else _stt_cpu_threads,
             "vad_filter": True,
             "beam_size": 5,
             "autocorrect": True,
-            "vram_usage": "0 MB",
+            "vram_usage": f"~{estimated_vram_mb} MB" if estimated_vram_mb else "0 MB",
+            "estimated_vram_mb": estimated_vram_mb,
+            "last_latency_ms": _last_stt_latency_ms,
+            "fallback_reason": _stt_fallback_reason,
+            "initialized": _whisper_model is not None,
         },
         "tts": {
             "backend": "kokoro-onnx" if kokoro_available else "native-offline",
             "device": "cpu",
             "vram_usage": "0 MB",
+            "estimated_vram_mb": 0,
+        },
+        "vram_budget": {
+            "max_gpu_vram_mb": 6144,
+            "safe_target_mb": 5700,
+            "stt_vram_mb": estimated_vram_mb,
+            "tts_vram_mb": 0,
         },
     }

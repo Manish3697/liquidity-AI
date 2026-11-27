@@ -51,6 +51,7 @@ _BUILTIN_TOOL_MODULES = (
     "browser_axtree",
     "proactive_tools",
     "windows_os",
+    "office_tools",
     "nex_browser_agent",
 )
 

@@ -2215,3 +2215,19 @@ class TestContextTrimAndStreamingRefusalRecovery:
         assert resp.status_code == 200
         assert "1,730.50" in resp.text
         assert "data: [DONE]" in resp.text
+
+    def test_audio_health_reports_stt_device_and_vram_budget(self):
+        from fastapi import FastAPI
+        from openjarvis.server import offline_audio
+
+        app = FastAPI()
+        app.include_router(offline_audio.router)
+        resp = TestClient(app).get("/v1/audio/health")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["stt"]["model"] == "base.en"
+        assert data["stt"]["device"] in ("cuda", "cpu")
+        assert data["stt"]["compute_type"] in ("float16", "int8")
+        assert data["tts"]["device"] == "cpu"
+        assert data["tts"]["estimated_vram_mb"] == 0
+        assert data["vram_budget"]["safe_target_mb"] == 5700

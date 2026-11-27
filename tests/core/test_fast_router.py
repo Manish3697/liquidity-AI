@@ -138,6 +138,49 @@ def test_confirmation_and_short_followup_with_assistant_context():
     assert classify_route("Hi there?", messages=fresh_greeting) == FAST_DIRECT
 
 
+    # Office / Excel / Word / PDF tools -> route to AGENTIC_DEEP
+    for office_prompt in (
+        "create an excel spreadsheet for expenses",
+        "edit xlsx cell B2 to 4500",
+        "read my word document report",
+        "make a docx summary in workspace",
+        "create a pdf report for Q4",
+        "open spreadsheet budget",
+        "check workbook sheet Sales",
+    ):
+        assert is_simple_question(office_prompt) is False, office_prompt
+        assert classify_route(office_prompt) == AGENTIC_DEEP, office_prompt
+
+
+def test_resolve_power_aware_model(monkeypatch):
+    from types import SimpleNamespace
+
+    from openjarvis.core import fast_router
+
+    monkeypatch.setattr(
+        fast_router.psutil,
+        "sensors_battery",
+        lambda: SimpleNamespace(percent=50, power_plugged=False),
+    )
+    eff, bat_saver = fast_router.resolve_power_aware_model("qwen3:8b", route_mode="auto")
+    assert eff == "qwen3.5:2b"
+    assert bat_saver is True
+
+    # Manual/explicit Fast or Deep still keeps user's chosen model unless Auto
+    eff_deep, bat_deep = fast_router.resolve_power_aware_model("qwen3:8b", route_mode="deep")
+    assert eff_deep == "qwen3:8b"
+    assert bat_deep is False
+
+    monkeypatch.setattr(
+        fast_router.psutil,
+        "sensors_battery",
+        lambda: SimpleNamespace(percent=80, power_plugged=True),
+    )
+    eff_ac, bat_ac = fast_router.resolve_power_aware_model("qwen3:8b", route_mode="auto")
+    assert eff_ac == "qwen3:8b"
+    assert bat_ac is False
+
+
 def test_format_messages_for_ollama():
     msgs = [{"role": "user", "content": "Hello"}]
     formatted = _format_messages_for_ollama(msgs)

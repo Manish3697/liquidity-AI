@@ -17,21 +17,25 @@ def test_with_explicit_runtime_kwargs() -> None:
 
 def test_default_num_ctx_is_4096_when_unset(monkeypatch) -> None:  # noqa: ANN001
     monkeypatch.delenv("JARVIS_NUM_CTX", raising=False)
+    monkeypatch.delenv("JARVIS_NUM_THREAD", raising=False)
     opts = _ollama_request_options(
         temperature=0.7,
         max_tokens=1024,
         kwargs={},
     )
     assert opts["num_ctx"] == 4096
+    assert opts["num_thread"] == 6
     assert "num_gpu" not in opts
 
 
 def test_default_num_ctx_when_omitted(monkeypatch) -> None:  # noqa: ANN001
     monkeypatch.setenv("JARVIS_NUM_CTX", "24576")
+    monkeypatch.setenv("JARVIS_NUM_THREAD", "4")
     opts = _ollama_request_options(
         temperature=0.7,
         max_tokens=1024,
         kwargs={},
     )
     assert opts["num_ctx"] == 24576
+    assert opts["num_thread"] == 4
     assert "num_gpu" not in opts

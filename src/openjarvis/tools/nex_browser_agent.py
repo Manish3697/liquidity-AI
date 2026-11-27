@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 VIEWPORT_WIDTH = 1280
 VIEWPORT_HEIGHT = 720
 MAX_DISTILLED_ELEMENTS = 35
-MAX_DISTILLED_CHARS = 5600  # ~1,400-1,700 tokens max (safe for num_ctx=4096)
+MAX_DISTILLED_CHARS = 2400  # <= 2,400 chars (~600-700 tokens max, safe for multi-step num_ctx=4096)
 MAX_CLOSED_LOOP_ATTEMPTS = 3
 IDLE_CLOSE_SECONDS = 60.0
 
@@ -1133,7 +1133,7 @@ def nex_browse_task(
 
         return ToolResult(
             tool_name="nex_browse_task",
-            content=final_content,
+            content=(final_content or "")[:MAX_DISTILLED_CHARS],
             success=True,
             metadata=final_meta,
         )

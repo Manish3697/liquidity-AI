@@ -309,6 +309,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
         FAST_MODEL,
         get_ollama_host,
         is_simple_question,
+        resolve_power_aware_model,
     )
     from openjarvis.core.file_analyzer import (
         is_vision_model,
@@ -349,11 +350,17 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                 f"{attached_doc_context}"
             )
 
+    route_mode = (request_body.route_mode or "auto").strip().lower()
     _target_engine = _resolve_target_engine(engine, model)
     _is_real_engine = (
         _target_engine is not None
         and type(_target_engine).__module__ == "openjarvis.engine.ollama"
     )
+    if _is_real_engine and not attached_images:
+        model, _battery_saver_active = resolve_power_aware_model(model, route_mode=route_mode)
+        request_body.model = model
+    else:
+        _battery_saver_active = False
 
     # Vision routing: any attached/pasted image routes cleanly through local Ollama
     # vision (gemma3:4b by default) while preserving the user's text model for later turns.
@@ -1139,17 +1146,32 @@ _MAX_AGENT_HISTORY_MESSAGES = 6
 _MAX_AGENT_HISTORY_CHARS = 4500
 
 
+_MAX_AGENT_HISTORY_MESSAGES = 6
+_MAX_AGENT_HISTORY_CHARS = 3600
+_MAX_COMBINED_AGENT_TOKENS = 3600
+_ESTIMATED_SCHEMA_AND_BASE_TOKENS = 1800
+
+
+def _estimate_tokens_approx(text: str) -> int:
+    if not text:
+        return 0
+    return max(1, (len(text) + 3) // 4)
+
+
 def _trim_conversation_history(
     messages: list,
     *,
     max_messages: int = _MAX_AGENT_HISTORY_MESSAGES,
     max_chars: int = _MAX_AGENT_HISTORY_CHARS,
+    max_total_tokens: int = _MAX_COMBINED_AGENT_TOKENS,
+    reserved_tokens: int = _ESTIMATED_SCHEMA_AND_BASE_TOKENS,
 ) -> list:
-    """Keep leading system messages plus the most recent history within char budget.
+    """Keep leading system messages plus recent turns strictly under 3600 total tokens.
 
     Always preserves the latest message (typically the current user prompt) and
-    caps kept non-system history to *max_messages* turns and *max_chars* chars so
-    local num_ctx=4096 inference never overflows VRAM on long threads.
+    caps kept non-system history to *max_messages* turns while ensuring
+    system prompt + tool schemas + kept messages remain safely below 3,600 tokens
+    for num_ctx=4096 without spilling qwen3:8b onto CPU.
     """
     if not messages:
         return []
@@ -1167,10 +1189,14 @@ def _trim_conversation_history(
     if not non_system:
         return list(messages)
 
+    system_tokens = sum(_estimate_tokens_approx(getattr(m, "content", None) or "") for m in system_msgs)
+    token_room_for_non_system = max(512, int(max_total_tokens) - int(reserved_tokens) - system_tokens)
+    char_ceiling = min(int(max_chars), token_room_for_non_system * 4)
+
     recent_candidates = non_system[-max(1, int(max_messages)) :]
     latest = recent_candidates[-1]
     latest_text = getattr(latest, "content", None) or ""
-    budget_left = max(0, int(max_chars) - len(latest_text))
+    budget_left = max(0, char_ceiling - len(latest_text))
 
     kept_prior = []
     for msg in reversed(recent_candidates[:-1]):
@@ -1260,7 +1286,7 @@ def _recover_from_browser_refusal(agent: Any, model: str, input_text: str, resul
             role=Role.USER,
             content=(
                 f"User Request: {input_text}\n\n"
-                f"Live Extracted Webpage Content:\n{browse_res.content[:4200]}"
+                f"Live Extracted Webpage Content:\n{browse_res.content[:2400]}"
             ),
         ),
     ]
@@ -1275,6 +1301,7 @@ def _recover_from_browser_refusal(agent: Any, model: str, input_text: str, resul
                 max_tokens=1024,
                 think=False,
                 num_ctx=4096,
+                num_thread=6,
             )
             recovered_text = (gen.get("content") or "").strip()
             if recovered_text:
@@ -1328,11 +1355,13 @@ def _handle_agent(
     if platform.system() == "Windows":
         from openjarvis.core.types import Message, Role
         ps_reminder = (
-            "Operating System & Browser Reminder: This is Windows 11. You HAVE live local "
-            "and Chrome tools (get_system_info, find_largest_files, find_local_file, "
-            "open_file_or_app, write_workspace_file, clipboard_tool, file_read, shell_exec, "
+            "Operating System & Browser Reminder: This is Windows 11. You HAVE live local, "
+            "Office, and Chrome tools (get_system_info, find_largest_files, find_local_file, "
+            "open_file_or_app, write_workspace_file, clipboard_tool, read_office_file, "
+            "edit_excel_file, create_excel_file, create_document_file, file_read, shell_exec, "
             "nex_browse_task, browser_action). Execute safe read-only tools immediately — "
             "never claim you cannot access local files, drives, Desktop, or open websites. "
+            "Use read_office_file/edit_excel_file/create_excel_file/create_document_file for .xlsx, .docx, and .pdf files. "
             "Use find_largest_files for disk space analysis. Use nex_browse_task or "
             "browser_action to open, search, click, and read public websites autonomously; "
             "for personal authenticated web apps (gemini.google.com, mail.google.com, etc.), "

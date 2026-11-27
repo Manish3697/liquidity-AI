@@ -35,6 +35,10 @@ _WINDOWS_OS_TOOLS = frozenset(
         "write_workspace_file",
         "clipboard_tool",
         "get_system_info",
+        "read_office_file",
+        "edit_excel_file",
+        "create_excel_file",
+        "create_document_file",
         "nex_browse_task",
         "browser_action",
     }

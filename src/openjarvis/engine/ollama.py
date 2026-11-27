@@ -82,6 +82,15 @@ def _default_num_ctx() -> int:
         return 4096
 
 
+def _default_num_thread() -> int:
+    """Default CPU thread cap for Ollama inference (6 of 16 logical threads)."""
+    try:
+        val = int(os.environ.get("JARVIS_NUM_THREAD", "6"))
+        return max(1, val)
+    except ValueError:
+        return 6
+
+
 def _ollama_request_options(
     *,
     temperature: float,
@@ -97,6 +106,10 @@ def _ollama_request_options(
         options["num_ctx"] = int(kwargs["num_ctx"])
     else:
         options["num_ctx"] = _default_num_ctx()
+    if kwargs.get("num_thread") is not None:
+        options["num_thread"] = int(kwargs["num_thread"])
+    else:
+        options["num_thread"] = _default_num_thread()
     if kwargs.get("num_gpu") is not None:
         options["num_gpu"] = int(kwargs["num_gpu"])
     return options
