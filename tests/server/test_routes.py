@@ -2338,13 +2338,50 @@ class TestContextTrimAndStreamingRefusalRecovery:
         assert mms_calls == ["கவலைப்படாதீங்க, நான் இருக்கேன்."]
         assert sapi_calls == []
 
-        # Verify Personal / Tamil STT routes to large-v3-turbo CPU instead of small CUDA
+        # Verify Personal & Work STT route primarily to cached multilingual small on CUDA
         called_loaders = []
-        class _FakeTurbo:
+        vad_flags = []
+
+        class _FakeSmall:
             def transcribe(self, path, **kw):
+                vad_flags.append(bool(kw.get("vad_filter", True)))
+                assert kw.get("vad_parameters") == {"min_silence_duration_ms": 500, "speech_pad_ms": 400} or not kw.get("vad_filter")
+                assert kw.get("no_speech_threshold") == 0.8
                 return [], None
-        monkeypatch.setattr(offline_audio, "get_tamil_whisper_model", lambda: (called_loaders.append("turbo") or _FakeTurbo()))
-        monkeypatch.setattr(offline_audio, "get_whisper_model", lambda: (called_loaders.append("small") or _FakeTurbo()))
+
+        monkeypatch.setattr(offline_audio, "get_tamil_whisper_model", lambda: (called_loaders.append("turbo") or _FakeSmall()))
+        monkeypatch.setattr(offline_audio, "get_whisper_model", lambda: (called_loaders.append("small") or _FakeSmall()))
         monkeypatch.setattr(offline_audio, "_normalize_wav_amplitude", lambda p: (p, False))
+        monkeypatch.setattr(offline_audio, "_has_audible_speech_energy", lambda p: False)
         offline_audio.transcribe_audio_file("dummy.wav", language="ta", mode="personal")
-        assert called_loaders == ["turbo"]
+        assert called_loaders == ["small"]
+
+        # Verify audible RMS WAV where vad_filter=True returns empty retries once with vad_filter=False
+        class _FakeVadRetry:
+            def transcribe(self, path, **kw):
+                if kw.get("vad_filter", True):
+                    return [], None
+                class _Seg:
+                    text = "வணக்கம் எப்படி இருக்கீங்க"
+                return [_Seg()], None
+
+        monkeypatch.setattr(offline_audio, "get_whisper_model", lambda: _FakeVadRetry())
+        monkeypatch.setattr(offline_audio, "_has_audible_speech_energy", lambda p: True)
+        recovered = offline_audio.transcribe_audio_file("audible.wav", language="ta", mode="personal")
+        assert "வணக்கம்" in recovered
+
+        # Verify /v1/audio/transcriptions returns descriptive JSON error on exception
+        def _boom(*args, **kwargs):
+            raise RuntimeError("CUDA stream error")
+
+        monkeypatch.setattr(offline_audio, "transcribe_audio_file", _boom)
+        err_resp = TestClient(audio_app).post(
+            "/v1/audio/transcriptions",
+            files={"file": ("clip.wav", b"RIFF0000WAVE", "audio/wav")},
+            data={"language": "ta", "mode": "personal"},
+        )
+        assert err_resp.status_code == 500
+        err_body = err_resp.json()
+        assert err_body["error"] == "transcription_failed"
+        assert "CUDA stream error" in err_body["detail"]
+        assert err_body["text"] == ""

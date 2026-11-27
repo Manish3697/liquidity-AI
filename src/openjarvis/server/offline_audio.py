@@ -19,6 +19,7 @@ from typing import Optional
 
 import httpx
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 logger = logging.getLogger("openjarvis.audio")
@@ -358,25 +359,94 @@ def get_whisper_model():
 
 
 def get_tamil_whisper_model():
-    """Lazy-load Systran/faster-whisper-large-v3-turbo on CPU (int8, 8 threads, 0 VRAM)."""
-    global _tamil_whisper_model
+    """Return optional locally cached large-v3-turbo CPU model, strictly falling back to CUDA small."""
+    global _tamil_whisper_model, _stt_fallback_reason
     if _tamil_whisper_model is None:
         with _tamil_whisper_lock:
             if _tamil_whisper_model is None:
                 from faster_whisper import WhisperModel
 
-                logger.info(
-                    "Loading %s on CPU (int8, 8 threads, 0 MB VRAM) for Tamil/Tanglish...",
-                    _TAMIL_STT_MODEL_NAME,
-                )
-                _tamil_whisper_model = WhisperModel(
-                    _TAMIL_STT_MODEL_NAME,
-                    device="cpu",
-                    compute_type="int8",
-                    cpu_threads=8,
-                )
-                logger.info("%s ready on CPU (int8).", _TAMIL_STT_MODEL_NAME)
+                try:
+                    logger.info(
+                        "Checking local cache for %s (local_files_only=True)...",
+                        _TAMIL_STT_MODEL_NAME,
+                    )
+                    _tamil_whisper_model = WhisperModel(
+                        _TAMIL_STT_MODEL_NAME,
+                        device="cpu",
+                        compute_type="int8",
+                        cpu_threads=8,
+                        local_files_only=True,
+                    )
+                    logger.info("%s loaded from local cache on CPU (int8).", _TAMIL_STT_MODEL_NAME)
+                except Exception as exc:
+                    _stt_fallback_reason = f"large-v3-turbo unavailable locally ({exc}); using CUDA small"
+                    logger.warning(
+                        "Local %s unavailable (%s); falling back to primary CUDA small model",
+                        _TAMIL_STT_MODEL_NAME,
+                        exc,
+                    )
+                    return get_whisper_model()
     return _tamil_whisper_model
+
+
+def _has_audible_speech_energy(file_path: str) -> bool:
+    """Return True when WAV or compressed audio contains audible RMS/peak energy above noise floor."""
+    import array
+    import math
+    import wave
+
+    path_obj = Path(file_path)
+    if not path_obj.is_file():
+        return False
+
+    try:
+        if path_obj.suffix.lower() == ".wav":
+            with wave.open(file_path, "rb") as wf:
+                params = wf.getparams()
+                if params.sampwidth == 2 and params.nframes > 0:
+                    raw = wf.readframes(params.nframes)
+                    samples = array.array("h")
+                    samples.frombytes(raw)
+                    if samples:
+                        peak = max(abs(min(samples)), abs(max(samples)))
+                        rms = math.sqrt(sum(s * s for s in samples) / len(samples)) / 32768.0
+                        return peak >= 120 or rms >= 0.0012
+                    return False
+    except Exception:
+        pass
+
+    try:
+        import av  # type: ignore[import-not-found]
+
+        with av.open(file_path) as container:
+            audio_streams = [s for s in container.streams if s.type == "audio"]
+            if not audio_streams:
+                return False
+            resampler = av.AudioResampler(format="s16", layout="mono")
+            sum_sq = 0.0
+            count = 0
+            peak = 0
+            for frame in container.decode(audio=0):
+                for out_frame in resampler.resample(frame):
+                    pcm = bytes(out_frame.planes[0])
+                    if not pcm:
+                        continue
+                    samples = array.array("h")
+                    samples.frombytes(pcm[: len(pcm) - (len(pcm) % 2)])
+                    if not samples:
+                        continue
+                    local_peak = max(abs(min(samples)), abs(max(samples)))
+                    if local_peak > peak:
+                        peak = local_peak
+                    sum_sq += sum(s * s for s in samples)
+                    count += len(samples)
+            if count == 0:
+                return False
+            rms = math.sqrt(sum_sq / count) / 32768.0
+            return peak >= 120 or rms >= 0.0012
+    except Exception:
+        return False
 
 
 def _normalize_wav_amplitude(file_path: str) -> tuple[str, bool]:
@@ -422,56 +492,91 @@ _TAMIL_INITIAL_PROMPT = (
 )
 
 
+_STT_VAD_PARAMETERS: dict[str, int] = {
+    "min_silence_duration_ms": 500,
+    "speech_pad_ms": 400,
+}
+
+
 def transcribe_audio_file(
     file_path: str,
     language: Optional[str] = "auto",
     *,
     mode: str = "work",
+    use_large_tamil: bool = False,
 ) -> str:
-    """Transcribe audio cleanly: large-v3-turbo CPU for Tamil/Personal, CUDA small for Work."""
+    """Transcribe audio fast via multilingual CUDA small for Work & Personal modes."""
     global _stt_fallback_reason, _last_stt_latency_ms
     import time
 
     started = time.perf_counter()
     norm_lang = (language or "").strip().lower()
     is_personal = (mode or "").strip().lower() == "personal"
-    use_tamil_turbo = is_personal or norm_lang == "ta"
+    is_tamil_or_personal = is_personal or norm_lang == "ta"
 
-    model = get_tamil_whisper_model() if use_tamil_turbo else get_whisper_model()
+    # Primary STT engine for both Work and Personal modes is cached multilingual CUDA small.
+    # Only touch large-v3-turbo if explicitly requested AND cached locally (with CUDA small fallback).
+    model = get_tamil_whisper_model() if (use_large_tamil and is_tamil_or_personal) else get_whisper_model()
     resolved_lang = None if norm_lang in ("", "auto", "detect") else norm_lang
-    prompt_hint = _TAMIL_INITIAL_PROMPT if use_tamil_turbo else _WHISPER_INITIAL_PROMPT
+    prompt_hint = _TAMIL_INITIAL_PROMPT if is_tamil_or_personal else _WHISPER_INITIAL_PROMPT
     kwargs = {
         "language": resolved_lang,
         "beam_size": 5,
         "vad_filter": True,
+        "vad_parameters": dict(_STT_VAD_PARAMETERS),
+        "no_speech_threshold": 0.8,
         "initial_prompt": prompt_hint,
-        "hotwords": _WHISPER_HOTWORDS if not use_tamil_turbo else "Liquidity, Tamil, Tanglish, வணக்கம்",
+        "hotwords": _WHISPER_HOTWORDS if not is_tamil_or_personal else "Liquidity, Tamil, Tanglish, வணக்கம்",
         "temperature": 0.0,
     }
 
     target_path, is_temp = _normalize_wav_amplitude(file_path)
 
-    def _run_transcribe(active_model):
+    def _run_transcribe(active_model, *, vad_filter: bool = True):
         call_kw = dict(kwargs)
-        try:
-            segs, _ = active_model.transcribe(target_path, **call_kw)
-        except TypeError:
-            call_kw.pop("hotwords", None)
-            segs, _ = active_model.transcribe(target_path, **call_kw)
+        call_kw["vad_filter"] = vad_filter
+        if not vad_filter:
+            call_kw.pop("vad_parameters", None)
+        while True:
+            try:
+                segs, _ = active_model.transcribe(target_path, **call_kw)
+                break
+            except TypeError as exc:
+                msg = str(exc)
+                removed = False
+                for opt_key in ("hotwords", "vad_parameters", "no_speech_threshold"):
+                    if opt_key in msg and opt_key in call_kw:
+                        call_kw.pop(opt_key, None)
+                        removed = True
+                        break
+                if not removed and "hotwords" in call_kw:
+                    call_kw.pop("hotwords", None)
+                    removed = True
+                if not removed:
+                    raise
         return " ".join(s.text.strip() for s in segs if s.text).strip()
 
     try:
         try:
-            raw_text = _run_transcribe(model)
+            raw_text = _run_transcribe(model, vad_filter=True)
+            active_model = model
         except Exception as exc:
-            if not use_tamil_turbo and _stt_device == "cuda":
-                _stt_fallback_reason = f"CUDA runtime fallback: {exc}"
-                logger.warning("CUDA transcription error (%s); retrying on CPU int8", exc)
+            if _stt_device == "cuda" or model is not get_whisper_model():
+                _stt_fallback_reason = f"STT runtime fallback: {exc}"
+                logger.warning("Primary transcription error (%s); retrying cleanly on CPU small int8", exc)
                 with _whisper_lock:
                     cpu_model = _load_whisper_cpu()
-                raw_text = _run_transcribe(cpu_model)
+                active_model = cpu_model
+                raw_text = _run_transcribe(cpu_model, vad_filter=True)
             else:
                 raise
+
+        if not raw_text and _has_audible_speech_energy(target_path):
+            logger.info(
+                "vad_filter=True returned empty transcript on audible audio (%s); retrying once with vad_filter=False",
+                target_path,
+            )
+            raw_text = _run_transcribe(active_model, vad_filter=False)
     finally:
         if is_temp and os.path.exists(target_path):
             try:
@@ -482,7 +587,7 @@ def transcribe_audio_file(
     _last_stt_latency_ms = round((time.perf_counter() - started) * 1000.0, 1)
     # Preserve non-Latin scripts (such as Tamil) without altering Unicode glyphs via LLM cleanup
     has_tamil = any("\u0b80" <= ch <= "\u0bff" for ch in raw_text)
-    if has_tamil or resolved_lang == "ta" or use_tamil_turbo:
+    if has_tamil or resolved_lang == "ta" or is_tamil_or_personal:
         return _apply_phonetic_and_fuzzy_fixes(raw_text)
     return _normalize_transcript(raw_text)
 
@@ -778,9 +883,20 @@ async def audio_transcriptions(
 ):
     """OpenAI-compatible multilingual speech-to-text endpoint (EN, TA, Tanglish)."""
     suffix = Path(file.filename or "audio.wav").suffix or ".wav"
+    content = await file.read()
+    if not content:
+        logger.warning("Received empty audio upload (%s, mode=%s, language=%s)", file.filename, mode, language)
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": "empty_audio",
+                "detail": "Uploaded audio recording was empty (0 bytes).",
+                "text": "",
+            },
+        )
+
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
         tmp_path = tmp.name
-        content = await file.read()
         tmp.write(content)
 
     effective_lang = language or ("ta" if (mode or "").strip().lower() == "personal" else "auto")
@@ -792,10 +908,21 @@ async def audio_transcriptions(
             mode=mode or "work",
         )
     except Exception as exc:
-        logger.exception("Offline Whisper transcription error: %s", exc)
-        raise HTTPException(
-            status_code=500, detail=f"Transcription failed: {exc}"
-        ) from exc
+        logger.exception(
+            "Offline Whisper transcription error (mode=%s, language=%s, file=%s): %s",
+            mode,
+            effective_lang,
+            file.filename,
+            exc,
+        )
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": "transcription_failed",
+                "detail": f"Transcription failed: {exc}",
+                "text": "",
+            },
+        )
     finally:
         if os.path.exists(tmp_path):
             try:
@@ -869,6 +996,8 @@ async def audio_health():
             "languages": ["en", "ta", "auto"],
             "amplitude_normalization": True,
             "vad_filter": True,
+            "vad_parameters": dict(_STT_VAD_PARAMETERS),
+            "no_speech_threshold": 0.8,
             "beam_size": 5,
             "autocorrect": True,
             "vram_usage": f"~{estimated_vram_mb} MB" if estimated_vram_mb else "0 MB",
@@ -876,6 +1005,7 @@ async def audio_health():
             "last_latency_ms": _last_stt_latency_ms,
             "fallback_reason": _stt_fallback_reason,
             "initialized": _whisper_model is not None,
+            "primary_for_modes": ["work", "personal"],
         },
         "tts": {
             "backend": "kokoro-onnx" if kokoro_available else "native-offline",
@@ -888,12 +1018,12 @@ async def audio_health():
         },
         "tamil_stt": {
             "backend": "faster-whisper",
-            "model": _TAMIL_STT_MODEL_NAME,
-            "device": "cpu",
-            "compute_type": "int8",
-            "cpu_threads": 8,
-            "vram_usage": "0 MB",
-            "initialized": _tamil_whisper_model is not None,
+            "primary_model": _STT_MODEL_NAME,
+            "optional_model": _TAMIL_STT_MODEL_NAME,
+            "device": active_device,
+            "compute_type": active_compute,
+            "vram_usage": f"~{estimated_vram_mb} MB" if estimated_vram_mb else "0 MB",
+            "optional_initialized": _tamil_whisper_model is not None,
         },
         "vram_budget": {
             "max_gpu_vram_mb": 6144,

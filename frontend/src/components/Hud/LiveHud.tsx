@@ -21,6 +21,7 @@ export function LiveHud() {
   const [inputText, setInputText] = useState('');
   const [attachments, setAttachments] = useState<AttachedFile[]>([]);
   const [isDragging, setIsDragging] = useState(false);
+  const [sttNotice, setSttNotice] = useState<string | null>(null);
   const [isHandsFree, setIsHandsFree] = useState<boolean>(() => {
     try {
       return localStorage.getItem('liquidity-hands-free') === 'true';
@@ -31,6 +32,7 @@ export function LiveHud() {
   const inputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const resumeTimerRef = useRef<number | null>(null);
+  const sttNoticeTimerRef = useRef<number | null>(null);
   const isHandsFreeRef = useRef(isHandsFree);
   isHandsFreeRef.current = isHandsFree;
 
@@ -77,12 +79,68 @@ export function LiveHud() {
     });
   }, [clearResumeTimer]);
 
-  const handleAutoTranscript = useCallback((text: string) => {
-    const cleaned = text.trim();
-    if (cleaned) {
-      void sendChatMessage(cleaned);
+  const clearSttNotice = useCallback(() => {
+    if (sttNoticeTimerRef.current !== null) {
+      window.clearTimeout(sttNoticeTimerRef.current);
+      sttNoticeTimerRef.current = null;
     }
+    setSttNotice(null);
   }, []);
+
+  const showSttNotice = useCallback((msg: string) => {
+    if (sttNoticeTimerRef.current !== null) {
+      window.clearTimeout(sttNoticeTimerRef.current);
+    }
+    setSttNotice(msg);
+    sttNoticeTimerRef.current = window.setTimeout(() => {
+      sttNoticeTimerRef.current = null;
+      setSttNotice(null);
+    }, 4500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (sttNoticeTimerRef.current !== null) {
+        window.clearTimeout(sttNoticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleAutoTranscript = useCallback(
+    (text: string) => {
+      const cleaned = text.trim();
+      if (cleaned) {
+        clearSttNotice();
+        if (useAppStore.getState().sessionMode === 'personal') {
+          useTtsStore.getState().setVoiceProfile('personal_female');
+        }
+        void sendChatMessage(cleaned);
+      }
+    },
+    [clearSttNotice],
+  );
+
+  const handleSpeechEmptyOrError = useCallback(
+    (message: string, isError: boolean) => {
+      const display = isError
+        ? `Voice transcription error: ${message}`
+        : message || "Couldn't catch that — try speaking again";
+      showSttNotice(display);
+      if (isHandsFreeRef.current) {
+        clearResumeTimer();
+        resumeTimerRef.current = window.setTimeout(() => {
+          resumeTimerRef.current = null;
+          if (!isHandsFreeRef.current) return;
+          const curStream = useAppStore.getState().streamState;
+          const curTts = useTtsStore.getState().state;
+          if (!curStream.isStreaming && curTts === 'idle' && !isRecordingRef.current) {
+            void startRecordingRef.current?.();
+          }
+        }, 650);
+      }
+    },
+    [clearResumeTimer, showSttNotice],
+  );
 
   const {
     stream: micStream,
@@ -91,8 +149,13 @@ export function LiveHud() {
     cancelRecording,
     isRecording,
     isTranscribing,
-  } = useSpeech({ onAutoTranscript: handleAutoTranscript });
+  } = useSpeech({
+    onAutoTranscript: handleAutoTranscript,
+    onEmptyOrError: handleSpeechEmptyOrError,
+  });
 
+  const startRecordingRef = useRef(startRecording);
+  startRecordingRef.current = startRecording;
   const isRecordingRef = useRef(isRecording);
   isRecordingRef.current = isRecording;
 
@@ -153,10 +216,18 @@ export function LiveHud() {
       try {
         const text = await stopRecording();
         if (text && text.trim()) {
+          clearSttNotice();
+          if (useAppStore.getState().sessionMode === 'personal') {
+            useTtsStore.getState().setVoiceProfile('personal_female');
+          }
           void sendChatMessage(text.trim());
         }
-      } catch {}
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Transcription failed';
+        handleSpeechEmptyOrError(msg, true);
+      }
     } else {
+      clearSttNotice();
       if (isStreaming) {
         stopChatStream();
       }
@@ -165,7 +236,16 @@ export function LiveHud() {
       }
       await startRecording();
     }
-  }, [isRecording, isStreaming, isTtsSpeaking, startRecording, stopRecording, clearResumeTimer]);
+  }, [
+    isRecording,
+    isStreaming,
+    isTtsSpeaking,
+    startRecording,
+    stopRecording,
+    clearResumeTimer,
+    clearSttNotice,
+    handleSpeechEmptyOrError,
+  ]);
 
   const stopAll = useCallback(() => {
     clearResumeTimer();
@@ -303,7 +383,7 @@ export function LiveHud() {
   const subtitleUserText = isRecording
     ? 'Listening — auto-sends after 2.5s of silence...'
     : isTranscribing
-      ? 'Transcribing speech on CPU...'
+      ? 'Transcribing speech...'
       : lastUserMsg?.content || '';
 
   const assistantText = isStreaming
@@ -420,7 +500,7 @@ export function LiveHud() {
 
       {/* Floating Subtitles & Minimal Monochrome Controls */}
       <div className="z-10 w-full max-w-[700px] flex flex-col gap-2.5 mb-2">
-        {subtitleUserText || assistantText ? (
+        {subtitleUserText || assistantText || sttNotice ? (
           <div
             className="w-full rounded-2xl p-4 transition-all duration-300 backdrop-blur-md"
             style={{
@@ -428,6 +508,22 @@ export function LiveHud() {
               border: '1px solid rgba(255, 255, 255, 0.08)',
             }}
           >
+            {sttNotice && !isRecording && !isTranscribing && (
+              <div
+                data-testid="hud-stt-notice"
+                className="flex items-center gap-2 text-xs font-mono mb-2 px-2.5 py-1.5 rounded-lg"
+                style={{
+                  background: isPersonal ? 'rgba(56, 189, 248, 0.14)' : 'rgba(255, 184, 77, 0.14)',
+                  border: isPersonal
+                    ? '1px solid rgba(56, 189, 248, 0.35)'
+                    : '1px solid rgba(255, 184, 77, 0.35)',
+                  color: isPersonal ? '#BAE6FD' : '#FDE68A',
+                }}
+              >
+                <MicOff size={12} className="shrink-0" />
+                <span>{sttNotice}</span>
+              </div>
+            )}
             {subtitleUserText && (
               <div
                 className="flex items-start gap-2.5 text-xs mb-2 font-mono"

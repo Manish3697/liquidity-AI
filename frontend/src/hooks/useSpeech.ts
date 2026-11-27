@@ -7,6 +7,8 @@ export type SpeechState = 'idle' | 'recording' | 'transcribing';
 export interface UseSpeechOptions {
   /** Called automatically when 2.5s post-speech silence triggers stop + transcription. */
   onAutoTranscript?: (text: string) => void;
+  /** Called when transcription returns an empty string or fails with an HTTP/network error. */
+  onEmptyOrError?: (message: string, isError: boolean) => void;
 }
 
 const SPEECH_RMS_THRESHOLD = 0.018;
@@ -34,6 +36,10 @@ export function useSpeech(options?: UseSpeechOptions) {
     options?.onAutoTranscript,
   );
   onAutoTranscriptRef.current = options?.onAutoTranscript;
+  const onEmptyOrErrorRef = useRef<((message: string, isError: boolean) => void) | undefined>(
+    options?.onEmptyOrError,
+  );
+  onEmptyOrErrorRef.current = options?.onEmptyOrError;
 
   // Check if speech backend is available on mount
   useEffect(() => {
@@ -93,6 +99,7 @@ export function useSpeech(options?: UseSpeechOptions) {
 
         if (blob.size === 0) {
           setState('idle');
+          onEmptyOrErrorRef.current?.("Couldn't catch that — try speaking again", false);
           resolve('');
           return;
         }
@@ -104,11 +111,18 @@ export function useSpeech(options?: UseSpeechOptions) {
             mode,
           });
           setState('idle');
-          resolve(result.text);
+          const cleaned = (result.text || '').trim();
+          if (!cleaned) {
+            onEmptyOrErrorRef.current?.("Couldn't catch that — try speaking again", false);
+            resolve('');
+            return;
+          }
+          resolve(cleaned);
         } catch (err) {
           setState('idle');
           const msg = err instanceof Error ? err.message : 'Transcription failed';
           setError(msg);
+          onEmptyOrErrorRef.current?.(msg, true);
           resolve('');
         }
       };
