@@ -187,3 +187,47 @@ describe('PromptControls rendering', () => {
     expect(html).toContain('Deep Search');
   });
 });
+
+describe('Phase 4B clean startup and Personal Companion store state', () => {
+  it('starts with systemPanelOpen=false and resets activeId on startNewSession while preserving history', async () => {
+    const storeMem = new Map<string, string>();
+    storeMem.set(
+      'openjarvis-conversations',
+      JSON.stringify({
+        version: 1,
+        activeId: 'old-conv',
+        conversations: {
+          'old-conv': {
+            id: 'old-conv',
+            title: 'Old work chat',
+            createdAt: 1,
+            updatedAt: 2,
+            model: 'qwen3:8b',
+            messages: [{ id: 'm1', role: 'user', content: 'hi', timestamp: 1 }],
+          },
+        },
+      }),
+    );
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => storeMem.get(k) ?? null,
+      setItem: (k: string, v: string) => storeMem.set(k, v),
+      removeItem: (k: string) => storeMem.delete(k),
+    });
+
+    vi.resetModules();
+    const { useAppStore } = await import('./store');
+    expect(useAppStore.getState().systemPanelOpen).toBe(false);
+
+    useAppStore.getState().startNewSession();
+    expect(useAppStore.getState().activeId).toBeNull();
+    expect(useAppStore.getState().messages).toEqual([]);
+    expect(useAppStore.getState().selectedModel).toBe('qwen3:8b');
+    expect(useAppStore.getState().conversations).toHaveLength(1);
+
+    useAppStore.getState().setSessionMode('personal');
+    expect(useAppStore.getState().sessionMode).toBe('personal');
+    expect(useAppStore.getState().agenticMode).toBe(false);
+    expect(useAppStore.getState().webSearch).toBe(false);
+    expect(useAppStore.getState().deepSearch).toBe(false);
+  });
+});

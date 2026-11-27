@@ -2256,3 +2256,64 @@ class TestContextTrimAndStreamingRefusalRecovery:
         call_input = agent.run.call_args[0][0]
         assert "open coinglass" in call_input
         assert "create excel" in call_input
+
+    def test_personal_mode_routes_fast_tamil_and_personal_female_voice(self, monkeypatch):
+        from fastapi import FastAPI
+        from openjarvis.core import fast_router
+        from openjarvis.server import offline_audio
+
+        captured = {}
+
+        async def _fake_gen(messages, *, model="qwen3:8b", host=None, temperature=0.7, max_tokens=1024, think=False, system_prompt=None):
+            captured["model"] = model
+            captured["think"] = think
+            captured["system_prompt"] = system_prompt
+            return "வணக்கம்! நான் நல்லா இருக்கேன், நீங்க எப்படி இருக்கீங்க?"
+
+        monkeypatch.setattr(fast_router, "generate_fast_reply", _fake_gen)
+
+        from openjarvis.engine.ollama import OllamaEngine
+        engine = OllamaEngine.__new__(OllamaEngine)
+        engine.list_models = lambda: ["qwen3:8b"]
+        engine.health = lambda: True
+
+        agent = _make_agent(content="SHOULD_NOT_RUN")
+        app = create_app(engine, "qwen3:8b", agent=agent, config=_test_config())
+        resp = TestClient(app).post(
+            "/v1/chat/completions",
+            json={
+                "model": "qwen3:8b",
+                "mode": "personal",
+                "messages": [{"role": "user", "content": "epdi iruka?"}],
+                "stream": False,
+            },
+        )
+        assert resp.status_code == 200
+        assert agent.run.call_count == 0
+        assert captured["think"] is False
+        assert "பேச்சுத் தமிழ்" in (captured["system_prompt"] or "")
+        assert "வணக்கம்" in resp.json()["choices"][0]["message"]["content"]
+
+        # Verify PallaviNeural for Tamil vs NeerjaNeural for English
+        v_ta, _, _ = offline_audio._select_personal_female_edge_voice("எப்படி இருக்கீங்க?")
+        v_en, _, _ = offline_audio._select_personal_female_edge_voice("How was your day?")
+        assert v_ta == "ta-IN-PallaviNeural"
+        assert v_en == "en-IN-NeerjaNeural"
+
+        # Verify /v1/audio/speech forwards voice_profile='personal_female'
+        called_profiles = []
+        monkeypatch.setattr(
+            offline_audio,
+            "synthesize_speech_offline",
+            lambda text, voice="af_heart", speed=1.0, voice_profile="default": (
+                called_profiles.append(voice_profile) or b"RIFFfakewav"
+            ),
+        )
+        audio_app = FastAPI()
+        audio_app.include_router(offline_audio.router)
+        speech_resp = TestClient(audio_app).post(
+            "/v1/audio/speech",
+            json={"input": "வணக்கம்", "voice_profile": "personal_female"},
+        )
+        assert speech_resp.status_code == 200
+        assert called_profiles == ["personal_female"]

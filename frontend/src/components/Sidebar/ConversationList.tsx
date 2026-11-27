@@ -21,6 +21,7 @@ function formatRelativeTime(timestamp: number): string {
 export function ConversationList({ searchQuery }: Props) {
   const navigate = useNavigate();
   const conversations = useAppStore((s) => s.conversations);
+  const sessionMode = useAppStore((s) => s.sessionMode);
   const activeId = useAppStore((s) => s.activeId);
   const streamingConversationId = useAppStore((s) =>
     s.streamState.isStreaming ? s.streamState.conversationId : null,
@@ -28,11 +29,12 @@ export function ConversationList({ searchQuery }: Props) {
   const selectConversation = useAppStore((s) => s.selectConversation);
   const deleteConversation = useAppStore((s) => s.deleteConversation);
 
+  const modeFiltered = conversations.filter((c) => (c.mode ?? 'work') === sessionMode);
   const filtered = searchQuery
-    ? conversations.filter((c) =>
+    ? modeFiltered.filter((c) =>
         c.title.toLowerCase().includes(searchQuery.toLowerCase()),
       )
-    : conversations;
+    : modeFiltered;
 
   if (filtered.length === 0) {
     return (

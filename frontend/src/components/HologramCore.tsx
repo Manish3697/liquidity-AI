@@ -5,6 +5,7 @@ export type HologramState = 'idle' | 'listening' | 'thinking' | 'speaking';
 
 export interface HologramCoreProps {
   state?: HologramState;
+  palette?: 'amber' | 'blue';
   audioLevel?: number; // 0.0 to 1.0
   frequencyData?: number[]; // Array of normalized frequency values
   className?: string;
@@ -37,6 +38,9 @@ const CORE_VERTEX_SHADER = /* glsl */ `
 
 const CORE_FRAGMENT_SHADER = /* glsl */ `
   uniform float uGlow;
+  uniform vec3 uDeepColor;
+  uniform vec3 uMidColor;
+  uniform vec3 uBrightColor;
 
   varying vec3 vNormal;
   varying vec3 vViewDir;
@@ -47,19 +51,15 @@ const CORE_FRAGMENT_SHADER = /* glsl */ `
     float ndotv = max(dot(N, V), 0.0);
     float fresnel = pow(1.0 - ndotv, 2.1);
 
-    vec3 deepAmber = vec3(0.18, 0.07, 0.01);
-    vec3 fieryOrange = vec3(1.0, 0.616, 0.11);  // #FF9D1C
-    vec3 warmGold = vec3(1.0, 0.82, 0.40);      // #FFD166
-
-    vec3 body = mix(deepAmber, fieryOrange, pow(ndotv, 1.4) * 0.65);
-    vec3 color = mix(body, warmGold, clamp(fresnel * uGlow, 0.0, 1.0));
+    vec3 body = mix(uDeepColor, uMidColor, pow(ndotv, 1.4) * 0.65);
+    vec3 color = mix(body, uBrightColor, clamp(fresnel * uGlow, 0.0, 1.0));
     float alpha = clamp(0.45 + fresnel * 0.52, 0.0, 0.96);
 
     gl_FragColor = vec4(color, alpha);
   }
 `;
 
-function createGoldGlowTexture(): THREE.Texture {
+function createCoreGlowTexture(isBlue: boolean): THREE.Texture {
   const canvas = document.createElement('canvas');
   canvas.width = 64;
   canvas.height = 64;
@@ -67,9 +67,15 @@ function createGoldGlowTexture(): THREE.Texture {
   if (ctx) {
     const gradient = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
     gradient.addColorStop(0, 'rgba(255, 255, 255, 1)');
-    gradient.addColorStop(0.25, 'rgba(255, 209, 102, 0.88)');
-    gradient.addColorStop(0.6, 'rgba(255, 157, 28, 0.25)');
-    gradient.addColorStop(1, 'rgba(255, 157, 28, 0)');
+    if (isBlue) {
+      gradient.addColorStop(0.25, 'rgba(56, 189, 248, 0.9)');
+      gradient.addColorStop(0.6, 'rgba(37, 99, 235, 0.28)');
+      gradient.addColorStop(1, 'rgba(37, 99, 235, 0)');
+    } else {
+      gradient.addColorStop(0.25, 'rgba(255, 209, 102, 0.88)');
+      gradient.addColorStop(0.6, 'rgba(255, 157, 28, 0.25)');
+      gradient.addColorStop(1, 'rgba(255, 157, 28, 0)');
+    }
     ctx.fillStyle = gradient;
     ctx.fillRect(0, 0, 64, 64);
   }
@@ -120,6 +126,7 @@ function createFramingTicksGeometry(innerR: number, outerR: number): THREE.Buffe
 
 export function HologramCore({
   state = 'idle',
+  palette = 'amber',
   audioLevel = 0,
   frequencyData = [],
   className = '',
@@ -129,6 +136,7 @@ export function HologramCore({
   const stateRef = useRef<HologramState>(state);
   const audioLevelRef = useRef<number>(audioLevel);
   const frequencyDataRef = useRef<number[]>(frequencyData);
+  const isBlue = palette === 'blue';
 
   stateRef.current = state;
   audioLevelRef.current = audioLevel;
@@ -152,21 +160,27 @@ export function HologramCore({
     });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(width, height);
-    renderer.setClearColor(0x000000, 1);
+    renderer.setClearColor(isBlue ? 0x05070d : 0x000000, 1);
     container.appendChild(renderer.domElement);
 
     const rootGroup = new THREE.Group();
     scene.add(rootGroup);
 
-    const COLOR_ORANGE = new THREE.Color(0xff9d1c);
-    const COLOR_AMBER = new THREE.Color(0xffb84d);
-    const COLOR_GOLD = new THREE.Color(0xffd166);
+    const COLOR_ORANGE = new THREE.Color(isBlue ? 0x2563eb : 0xff9d1c);
+    const COLOR_AMBER = new THREE.Color(isBlue ? 0x3b82f6 : 0xffb84d);
+    const COLOR_GOLD = new THREE.Color(isBlue ? 0x38bdf8 : 0xffd166);
+    const DEEP_TONE = isBlue ? new THREE.Vector3(0.02, 0.08, 0.24) : new THREE.Vector3(0.18, 0.07, 0.01);
+    const MID_TONE = isBlue ? new THREE.Vector3(0.145, 0.388, 0.922) : new THREE.Vector3(1.0, 0.616, 0.11);
+    const BRIGHT_TONE = isBlue ? new THREE.Vector3(0.22, 0.741, 0.973) : new THREE.Vector3(1.0, 0.82, 0.40);
 
-    // ── a) Dense glowing golden particle-filament core ──────────────────────
+    // ── a) Dense glowing particle-filament core ──────────────────────
     const coreUniforms = {
       uTime: { value: 0 },
       uWaveAmp: { value: 0.015 },
       uGlow: { value: 1.15 },
+      uDeepColor: { value: DEEP_TONE },
+      uMidColor: { value: MID_TONE },
+      uBrightColor: { value: BRIGHT_TONE },
     };
     const innerSphereGeo = new THREE.SphereGeometry(0.66, 64, 64);
     const innerSphereMat = new THREE.ShaderMaterial({
@@ -220,7 +234,7 @@ export function HologramCore({
     particleGeo.setAttribute('position', new THREE.BufferAttribute(particlePositions, 3));
     particleGeo.setAttribute('color', new THREE.BufferAttribute(particleColors, 3));
 
-    const glowTexture = createGoldGlowTexture();
+    const glowTexture = createCoreGlowTexture(isBlue);
     const particleMat = new THREE.PointsMaterial({
       size: 0.044,
       map: glowTexture,
@@ -547,14 +561,14 @@ export function HologramCore({
       spikeMat.dispose();
       renderer.dispose();
     };
-  }, []);
+  }, [isBlue]);
 
   return (
     <div
       ref={containerRef}
       onClick={onClick}
       className={`relative w-full h-full min-h-[300px] flex items-center justify-center cursor-pointer select-none overflow-hidden ${className}`}
-      style={{ touchAction: 'none', background: '#000000' }}
+      style={{ touchAction: 'none', background: isBlue ? '#05070d' : '#000000' }}
     />
   );
 }

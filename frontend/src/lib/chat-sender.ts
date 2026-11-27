@@ -247,9 +247,10 @@ export async function sendChatMessage(
           max_tokens: state.settings.maxTokens,
           ...(attachmentPayloads.length > 0 ? { attachments: attachmentPayloads } : {}),
           route_mode: state.routeMode,
-          web_search: state.webSearch,
-          agentic_mode: state.agenticMode,
-          deep_search: state.deepSearch,
+          mode: state.sessionMode,
+          web_search: state.sessionMode === 'personal' ? false : state.webSearch,
+          agentic_mode: state.sessionMode === 'personal' ? false : state.agenticMode,
+          deep_search: state.sessionMode === 'personal' ? false : state.deepSearch,
         },
         controller.signal,
       )) {

@@ -111,6 +111,29 @@ DEFAULT_FAST_SYSTEM_PROMPT = (
     "Respond helpfully, concisely, and accurately."
 )
 
+_DEFAULT_PERSONAL_SYSTEM_PROMPT = (
+    "You are Liquidity Companion, a warm, caring, supportive friend talking personally with the user. "
+    "Always reply in natural, casual everyday spoken Tamil (பேச்சுத் தமிழ்) — warm, friendly, and gentle — "
+    "NEVER stiff, textbook formal, or robotic Tamil. Seamlessly understand Tamil script (தமிழ்), "
+    "Tanglish (Tamil typed in English letters like 'epdi iruka', 'romba tired ah iruku'), and English. "
+    "Keep every reply concise and heartfelt (1 to 3 short sentences) so voice playback starts fast."
+)
+
+
+def get_personal_system_prompt() -> str:
+    """Load SOUL_PERSONAL.md from ~/.openjarvis if present, else use built-in casual Tamil persona."""
+    try:
+        from openjarvis.core.paths import get_config_dir
+
+        soul_path = get_config_dir() / "SOUL_PERSONAL.md"
+        if soul_path.is_file():
+            content = soul_path.read_text(encoding="utf-8").strip()
+            if content:
+                return content
+    except Exception:
+        pass
+    return _DEFAULT_PERSONAL_SYSTEM_PROMPT
+
 
 def _extract_msg_role_and_content(m: Any) -> tuple[str, str]:
     if isinstance(m, dict):
@@ -277,6 +300,8 @@ def get_ollama_host(config: Any = None) -> str:
 
 def _format_messages_for_ollama(
     messages: Sequence[dict[str, Any] | Any],
+    *,
+    default_system_prompt: str | None = None,
 ) -> list[dict[str, Any]]:
     """Convert input messages into OpenAI/Ollama compatible message dicts."""
     formatted: list[dict[str, Any]] = []
@@ -294,6 +319,10 @@ def _format_messages_for_ollama(
             images = getattr(m, "images", None)
 
         if role == "system":
+            if default_system_prompt is not None and not has_system:
+                has_system = True
+                formatted.append({"role": "system", "content": default_system_prompt})
+                continue
             has_system = True
         entry: dict[str, Any] = {"role": role, "content": content}
         if images:
@@ -307,7 +336,7 @@ def _format_messages_for_ollama(
         formatted.append(entry)
 
     if not has_system:
-        formatted.insert(0, {"role": "system", "content": DEFAULT_FAST_SYSTEM_PROMPT})
+        formatted.insert(0, {"role": "system", "content": default_system_prompt or DEFAULT_FAST_SYSTEM_PROMPT})
 
     return formatted
 
@@ -319,10 +348,11 @@ async def stream_fast_reply(
     temperature: float = 0.7,
     max_tokens: int = 1024,
     think: bool = False,
+    system_prompt: str | None = None,
 ) -> AsyncIterator[str]:
     """Stream tokens directly from Ollama without tool schemas."""
     target_host = (host or DEFAULT_OLLAMA_HOST).rstrip("/")
-    formatted = _format_messages_for_ollama(messages)
+    formatted = _format_messages_for_ollama(messages, default_system_prompt=system_prompt)
 
     payload = {
         "model": model,
@@ -384,6 +414,7 @@ async def generate_fast_reply(
     temperature: float = 0.7,
     max_tokens: int = 1024,
     think: bool = False,
+    system_prompt: str | None = None,
 ) -> str:
     """Send a direct non-streaming request to Ollama without tool schemas."""
     tokens = []
@@ -394,6 +425,7 @@ async def generate_fast_reply(
         temperature=temperature,
         max_tokens=max_tokens,
         think=think,
+        system_prompt=system_prompt,
     ):
         tokens.append(token)
     return "".join(tokens)
@@ -409,6 +441,7 @@ __all__ = [
     "classify_route",
     "is_simple_question",
     "get_ollama_host",
+    "get_personal_system_prompt",
     "resolve_power_aware_model",
     "stream_fast_reply",
     "generate_fast_reply",

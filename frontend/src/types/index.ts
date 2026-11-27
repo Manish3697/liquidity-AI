@@ -116,6 +116,7 @@ export interface LiveEnergyMetrics {
 }
 
 export type RouteMode = 'auto' | 'fast' | 'deep';
+export type SessionMode = 'work' | 'personal';
 
 export type AttachmentKind =
   | 'image'
@@ -178,6 +179,7 @@ export interface Conversation {
   createdAt: number;
   updatedAt: number;
   model: string;
+  mode?: SessionMode;
   messages: ChatMessage[];
 }
 

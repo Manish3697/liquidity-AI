@@ -7,7 +7,7 @@ import { LiveHud } from '../Hud/LiveHud';
 import { useAppStore } from '../../lib/store';
 import { shouldAutoplayFinishedReply, useTtsStore } from '../../lib/tts';
 import { stripThinkTags } from '../../lib/message-text';
-import { Sparkles, PanelRightOpen, PanelRightClose, Database, MessageSquare, Orbit, X } from 'lucide-react';
+import { Sparkles, PanelRightOpen, PanelRightClose, Database, MessageSquare, Orbit, X, Briefcase, Heart } from 'lucide-react';
 import { listConnectors } from '../../lib/connectors-api';
 
 function getGreeting(): string {
@@ -25,6 +25,8 @@ export function ChatArea() {
   const toggleSystemPanel = useAppStore((s) => s.toggleSystemPanel);
   const viewMode = useAppStore((s) => s.viewMode);
   const setViewMode = useAppStore((s) => s.setViewMode);
+  const sessionMode = useAppStore((s) => s.sessionMode);
+  const setSessionMode = useAppStore((s) => s.setSessionMode);
   const navigate = useNavigate();
   const listRef = useRef<HTMLDivElement>(null);
   const shouldAutoScroll = useRef(true);
@@ -139,36 +141,80 @@ export function ChatArea() {
     <div className="flex flex-col h-full overflow-hidden">
       {/* Top Toggle Bar */}
       <div
-        className={`flex items-center justify-between py-1.5 shrink-0 border-b border-[var(--color-border-subtle)] ${
+        className={`flex flex-wrap items-center justify-between gap-2 py-1.5 shrink-0 border-b border-[var(--color-border-subtle)] ${
           systemPanelOpen ? 'px-3' : 'pl-3 pr-12'
         }`}
       >
-        {/* Mode Toggle: 3D Live HUD vs Classic Chat */}
-        <div className="flex items-center p-0.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-secondary)]">
-          <button
-            onClick={() => setViewMode('hud')}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-all cursor-pointer ${
-              viewMode === 'hud'
-                ? 'bg-[var(--color-surface)] text-[var(--color-accent)] shadow-sm'
-                : 'text-[var(--color-text-tertiary)] hover:text-[var(--color-text-secondary)]'
-            }`}
-            title="Switch to 3D Live HUD"
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Mode Toggle: 3D Live HUD vs Classic Chat */}
+          <div className="flex items-center p-0.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-secondary)]">
+            <button
+              onClick={() => setViewMode('hud')}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-all cursor-pointer ${
+                viewMode === 'hud'
+                  ? 'bg-[var(--color-surface)] text-[var(--color-accent)] shadow-sm'
+                  : 'text-[var(--color-text-tertiary)] hover:text-[var(--color-text-secondary)]'
+              }`}
+              title="Switch to 3D Live HUD"
+            >
+              <Orbit size={13} />
+              <span>3D Live HUD</span>
+            </button>
+            <button
+              onClick={() => setViewMode('classic')}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-all cursor-pointer ${
+                viewMode === 'classic'
+                  ? 'bg-[var(--color-surface)] text-[var(--color-accent)] shadow-sm'
+                  : 'text-[var(--color-text-tertiary)] hover:text-[var(--color-text-secondary)]'
+              }`}
+              title="Switch to Classic Chat"
+            >
+              <MessageSquare size={13} />
+              <span>Classic Chat</span>
+            </button>
+          </div>
+
+          {/* Session Mode Switcher: Work / Agent vs Personal Companion */}
+          <div
+            data-testid="session-mode-switcher"
+            className="flex items-center p-0.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-secondary)]"
           >
-            <Orbit size={13} />
-            <span>3D Live HUD</span>
-          </button>
-          <button
-            onClick={() => setViewMode('classic')}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-all cursor-pointer ${
-              viewMode === 'classic'
-                ? 'bg-[var(--color-surface)] text-[var(--color-accent)] shadow-sm'
-                : 'text-[var(--color-text-tertiary)] hover:text-[var(--color-text-secondary)]'
-            }`}
-            title="Switch to Classic Chat"
-          >
-            <MessageSquare size={13} />
-            <span>Classic Chat</span>
-          </button>
+            <button
+              type="button"
+              data-testid="mode-work-btn"
+              aria-pressed={sessionMode === 'work'}
+              onClick={() => setSessionMode('work')}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-all cursor-pointer ${
+                sessionMode === 'work'
+                  ? 'bg-[var(--color-surface)] text-[var(--color-accent)] shadow-sm'
+                  : 'text-[var(--color-text-tertiary)] hover:text-[var(--color-text-secondary)]'
+              }`}
+              title="Work & Agent Mode (Tools, Office, Browser, Golden HUD)"
+            >
+              <Briefcase size={13} />
+              <span>Work / Agent</span>
+            </button>
+            <button
+              type="button"
+              data-testid="mode-personal-btn"
+              aria-pressed={sessionMode === 'personal'}
+              onClick={() => setSessionMode('personal')}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-all cursor-pointer ${
+                sessionMode === 'personal'
+                  ? 'shadow-sm'
+                  : 'text-[var(--color-text-tertiary)] hover:text-[var(--color-text-secondary)]'
+              }`}
+              style={
+                sessionMode === 'personal'
+                  ? { background: '#0f1d3a', color: '#38bdf8', border: '1px solid rgba(56,189,248,0.35)' }
+                  : undefined
+              }
+              title="Personal Companion Mode (Blue/Black Theme, Casual Tamil, Soft Female Voice)"
+            >
+              <Heart size={13} />
+              <span>Personal Companion</span>
+            </button>
+          </div>
         </div>
 
         {/* System panel toggle button */}

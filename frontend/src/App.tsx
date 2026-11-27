@@ -12,6 +12,7 @@ import { CommandPalette } from './components/CommandPalette';
 import { SetupScreen } from './components/SetupScreen';
 import { Toaster } from './components/ui/sonner';
 import { useAppStore } from './lib/store';
+import { useTtsStore } from './lib/tts';
 import { fetchModels, fetchServerInfo, fetchSavings, isTauri } from './lib/api';
 import { UpdateChecker } from './components/Desktop/UpdateChecker';
 import { track, hashId } from './lib/analytics';
@@ -34,17 +35,26 @@ export default function App() {
   const setServerInfo = useAppStore((s) => s.setServerInfo);
   const setSavings = useAppStore((s) => s.setSavings);
   const settings = useAppStore((s) => s.settings);
+  const sessionMode = useAppStore((s) => s.sessionMode);
   const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
   const savings = useAppStore((s) => s.savings);
 
-  // Apply theme class to <html>
+  // Clean startup / browser refresh (F5): hide right SYSTEM panel and start fresh New Chat
+  useEffect(() => {
+    useAppStore.getState().setSystemPanelOpen(false);
+    useAppStore.getState().startNewSession();
+  }, []);
+
+  // Apply theme class, session-mode attribute, and TTS voice profile
   useEffect(() => {
     const root = document.documentElement;
     root.classList.remove('dark', 'light');
     if (settings.theme === 'dark') root.classList.add('dark');
     else if (settings.theme === 'light') root.classList.add('light');
-  }, [settings.theme]);
+    root.setAttribute('data-session-mode', sessionMode);
+    useTtsStore.getState().setVoiceProfile(sessionMode === 'personal' ? 'personal_female' : 'default');
+  }, [settings.theme, sessionMode]);
 
   // Sync overlay conversations into the main app
   const importOverlay = useAppStore((s) => s.importOverlayConversation);

@@ -195,7 +195,12 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
     engine = request.app.state.engine
     agent = getattr(request.app.state, "agent", None)
     model = request_body.model
-    agentic_enabled = bool(request_body.agentic_mode or request_body.deep_search)
+    is_personal_mode = (request_body.mode or "").strip().lower() == "personal"
+    if is_personal_mode:
+        request_body.agentic_mode = False
+        request_body.web_search = False
+        request_body.deep_search = False
+    agentic_enabled = bool(request_body.agentic_mode or request_body.deep_search) and not is_personal_mode
     use_server_agent = (
         agent is not None
         and agentic_enabled
@@ -203,13 +208,14 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
         and (not request_body.stream or bool(getattr(agent, "_tools", None)))
     )
 
-    # Inject memory context into messages before dispatching
+    # Inject memory context into messages before dispatching (skip work memory in personal mode)
     config = getattr(request.app.state, "config", None)
     memory_backend = getattr(request.app.state, "memory_backend", None)
     if (
         config is not None
         and config.agent.context_from_memory
         and request_body.messages
+        and not is_personal_mode
     ):
         try:
             from openjarvis.tools.storage.context import ContextConfig, inject_context
@@ -407,7 +413,9 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
 
     route_mode = (request_body.route_mode or "auto").strip().lower()
     raw_user_query = query_text_for_complexity
-    if request_body.deep_search:
+    if is_personal_mode:
+        is_simple = bool(_is_real_engine and not request_body.tools and not attached_images)
+    elif request_body.deep_search:
         is_simple = False
     elif not request_body.agentic_mode:
         is_simple = bool(_is_real_engine and not request_body.tools and not attached_images)
@@ -848,7 +856,11 @@ async def _handle_fast_direct(
     complexity_info=None,
 ) -> ChatCompletionResponse:
     """Handle a simple question directly through Ollama with think: false."""
-    from openjarvis.core.fast_router import FAST_MODEL, generate_fast_reply
+    from openjarvis.core.fast_router import (
+        FAST_MODEL,
+        generate_fast_reply,
+        get_personal_system_prompt,
+    )
     from openjarvis.server.models import (
         ChatCompletionResponse,
         Choice,
@@ -857,6 +869,7 @@ async def _handle_fast_direct(
     )
 
     model = req.model if req.model and not req.model.startswith("cloud/") else FAST_MODEL
+    is_personal = (req.mode or "").strip().lower() == "personal"
 
     query_text = ""
     for m in reversed(req.messages):
@@ -870,7 +883,8 @@ async def _handle_fast_direct(
         host=ollama_host,
         temperature=req.temperature if req.temperature is not None else 0.7,
         max_tokens=req.max_tokens if req.max_tokens is not None else 1024,
-        think=bool(req.deep_search),
+        think=bool(req.deep_search) and not is_personal,
+        system_prompt=get_personal_system_prompt() if is_personal else None,
     )
 
     if content:
@@ -907,7 +921,11 @@ async def _handle_fast_stream(
     """Stream a simple question directly from Ollama with think: false."""
     import json as _json
 
-    from openjarvis.core.fast_router import FAST_MODEL, stream_fast_reply
+    from openjarvis.core.fast_router import (
+        FAST_MODEL,
+        get_personal_system_prompt,
+        stream_fast_reply,
+    )
     from openjarvis.server.models import (
         ChatCompletionChunk,
         DeltaMessage,
@@ -915,6 +933,7 @@ async def _handle_fast_stream(
     )
 
     model = req.model if req.model and not req.model.startswith("cloud/") else FAST_MODEL
+    is_personal = (req.mode or "").strip().lower() == "personal"
     chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
 
     query_text = ""
@@ -939,7 +958,8 @@ async def _handle_fast_stream(
                 host=ollama_host,
                 temperature=req.temperature if req.temperature is not None else 0.7,
                 max_tokens=req.max_tokens if req.max_tokens is not None else 1024,
-                think=bool(req.deep_search),
+                think=bool(req.deep_search) and not is_personal,
+                system_prompt=get_personal_system_prompt() if is_personal else None,
             ):
                 full_content += token
                 chunk = ChatCompletionChunk(

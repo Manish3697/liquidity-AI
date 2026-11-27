@@ -40,6 +40,8 @@ export function LiveHud() {
   const models = useAppStore((s) => s.models);
   const selectedModel = useAppStore((s) => s.selectedModel);
   const setSelectedModel = useAppStore((s) => s.setSelectedModel);
+  const sessionMode = useAppStore((s) => s.sessionMode);
+  const isPersonal = sessionMode === 'personal';
   const routeMode = useAppStore((s) => s.routeMode);
   const setRouteMode = useAppStore((s) => s.setRouteMode);
   const webSearch = useAppStore((s) => s.webSearch);
@@ -313,15 +315,18 @@ export function LiveHud() {
   return (
     <div
       className="relative flex flex-col items-center justify-between h-full w-full overflow-hidden px-4 py-4 select-none"
-      style={{ background: '#000000' }}
+      style={{ background: isPersonal ? '#05070D' : '#000000' }}
     >
-      {/* Subtle warm golden ambient halo behind the pure #000000 J.A.R.V.I.S. canvas */}
+      {/* Ambient halo behind the 3D HologramCore canvas */}
       <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
         <div
           className="w-[480px] h-[480px] rounded-full transition-all duration-1000 pointer-events-none"
           style={{
-            background:
-              hologramState === 'idle'
+            background: isPersonal
+              ? hologramState === 'idle'
+                ? 'radial-gradient(circle, rgba(37,99,235,0.12) 0%, transparent 68%)'
+                : 'radial-gradient(circle, rgba(56,189,248,0.20) 0%, transparent 70%)'
+              : hologramState === 'idle'
                 ? 'radial-gradient(circle, rgba(255,157,28,0.06) 0%, transparent 68%)'
                 : 'radial-gradient(circle, rgba(255,184,77,0.12) 0%, transparent 70%)',
           }}
@@ -334,25 +339,45 @@ export function LiveHud() {
           data-testid="live-state-badge"
           className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-[11px] font-mono tracking-wider uppercase transition-all duration-500"
           style={{
-            background: '#141417',
+            background: isPersonal ? '#0A101F' : '#141417',
             border:
               hologramState === 'listening' || hologramState === 'speaking'
-                ? '1px solid rgba(255, 184, 77, 0.35)'
-                : '1px solid rgba(255, 255, 255, 0.08)',
-            color: hologramState === 'idle' ? '#A1A1AA' : '#FFD166',
+                ? isPersonal
+                  ? '1px solid rgba(56, 189, 248, 0.48)'
+                  : '1px solid rgba(255, 184, 77, 0.35)'
+                : isPersonal
+                  ? '1px solid rgba(56, 189, 248, 0.22)'
+                  : '1px solid rgba(255, 255, 255, 0.08)',
+            color:
+              hologramState === 'idle'
+                ? isPersonal
+                  ? '#93C5FD'
+                  : '#A1A1AA'
+                : isPersonal
+                  ? '#38BDF8'
+                  : '#FFD166',
           }}
         >
           {hologramState === 'listening' ? (
             <span className="relative flex h-2 w-2">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full opacity-70" style={{ background: '#FFB84D' }} />
-              <span className="relative inline-flex rounded-full h-2 w-2" style={{ background: '#FFD166' }} />
+              <span
+                className="animate-ping absolute inline-flex h-full w-full rounded-full opacity-70"
+                style={{ background: isPersonal ? '#38BDF8' : '#FFB84D' }}
+              />
+              <span
+                className="relative inline-flex rounded-full h-2 w-2"
+                style={{ background: isPersonal ? '#60A5FA' : '#FFD166' }}
+              />
             </span>
           ) : hologramState === 'thinking' ? (
-            <Loader2 size={12} className="animate-spin" style={{ color: '#FFB84D' }} />
+            <Loader2 size={12} className="animate-spin" style={{ color: isPersonal ? '#38BDF8' : '#FFB84D' }} />
           ) : hologramState === 'speaking' ? (
-            <Volume2 size={12} style={{ color: '#FFD166' }} />
+            <Volume2 size={12} style={{ color: isPersonal ? '#38BDF8' : '#FFD166' }} />
           ) : (
-            <span className="w-2 h-2 rounded-full" style={{ background: '#FF9D1C', opacity: 0.7 }} />
+            <span
+              className="w-2 h-2 rounded-full"
+              style={{ background: isPersonal ? '#2563EB' : '#FF9D1C', opacity: 0.85 }}
+            />
           )}
 
           <span className="font-medium">
@@ -362,28 +387,31 @@ export function LiveHud() {
                 ? 'THINKING'
                 : hologramState === 'speaking'
                   ? 'SPEAKING'
-                  : 'STANDBY'}
+                  : isPersonal
+                    ? 'COMPANION'
+                    : 'STANDBY'}
           </span>
         </div>
 
         {/* Active Model / Auto-Conversation Ribbon */}
-        <div className="flex items-center gap-3 text-[11px] font-mono" style={{ color: '#A1A1AA' }}>
+        <div className="flex items-center gap-3 text-[11px] font-mono" style={{ color: isPersonal ? '#93C5FD' : '#A1A1AA' }}>
           <span>{selectedModel || 'Offline'}</span>
           <span className="opacity-40">&middot;</span>
           <span>Audio {(audioLevel * 100).toFixed(0)}%</span>
           {isHandsFree && (
             <>
               <span className="opacity-40">&middot;</span>
-              <span style={{ color: '#FFFFFF' }}>Hands-Free</span>
+              <span style={{ color: isPersonal ? '#38BDF8' : '#FFFFFF' }}>Hands-Free</span>
             </>
           )}
         </div>
       </div>
 
-      {/* Center Calm Golden J.A.R.V.I.S. Orb */}
+      {/* Center 3D HologramCore Orb */}
       <div className="relative flex-1 w-full max-w-[620px] flex items-center justify-center my-auto min-h-[300px]">
         <HologramCore
           state={hologramState}
+          palette={isPersonal ? 'blue' : 'amber'}
           audioLevel={audioLevel}
           frequencyData={frequencyData}
           onClick={toggleMic}
@@ -466,18 +494,20 @@ export function LiveHud() {
           onDrop={handleDrop}
         >
           <AttachmentChipList attachments={attachments} onRemove={removeAttachment} variant="hud" />
-          <div className="mb-2 flex justify-center">
-            <ControlToggles
-              webSearch={webSearch}
-              agenticMode={agenticMode}
-              deepSearch={deepSearch}
-              onToggleWebSearch={() => setWebSearch(!webSearch)}
-              onToggleAgenticMode={() => setAgenticMode(!agenticMode)}
-              onToggleDeepSearch={() => setDeepSearch(!deepSearch)}
-              disabled={isStreaming}
-              variant="hud"
-            />
-          </div>
+          {!isPersonal && (
+            <div className="mb-2 flex justify-center">
+              <ControlToggles
+                webSearch={webSearch}
+                agenticMode={agenticMode}
+                deepSearch={deepSearch}
+                onToggleWebSearch={() => setWebSearch(!webSearch)}
+                onToggleAgenticMode={() => setAgenticMode(!agenticMode)}
+                onToggleDeepSearch={() => setDeepSearch(!deepSearch)}
+                disabled={isStreaming}
+                variant="hud"
+              />
+            </div>
+          )}
           <input
             ref={fileInputRef}
             type="file"
@@ -619,11 +649,13 @@ export function LiveHud() {
                 style={{
                   background:
                     inputText.trim() || attachments.some((f) => f.status === 'ready')
-                      ? '#FFB84D'
+                      ? isPersonal
+                        ? '#38BDF8'
+                        : '#FFB84D'
                       : 'rgba(255, 255, 255, 0.08)',
                   color:
                     inputText.trim() || attachments.some((f) => f.status === 'ready')
-                      ? '#09090B'
+                      ? '#05070D'
                       : '#A1A1AA',
                 }}
                 title="Send (Enter)"

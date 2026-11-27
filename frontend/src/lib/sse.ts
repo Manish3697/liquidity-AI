@@ -1,4 +1,4 @@
-import type { AttachmentPayload, ResearchEvent, RouteMode, SSEEvent } from '../types';
+import type { AttachmentPayload, ResearchEvent, RouteMode, SessionMode, SSEEvent } from '../types';
 import { getBase, authHeaders } from './api';
 import { timeZoneHeaders } from './timezone';
 
@@ -17,6 +17,7 @@ export interface ChatRequest {
   max_tokens?: number;
   attachments?: AttachmentPayload[];
   route_mode?: RouteMode;
+  mode?: SessionMode;
   web_search?: boolean;
   agentic_mode?: boolean;
   deep_search?: boolean;

@@ -51,6 +51,22 @@ function generateId(): string {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
 
+function safeStorageGet(key: string): string | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeStorageSet(key: string, value: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(key, value);
+    }
+  } catch {}
+}
+
 function loadConversations(): ConversationStore {
   try {
     const raw = localStorage.getItem(CONVERSATIONS_KEY);
@@ -192,6 +208,7 @@ interface AppState {
   // Actions: conversations
   loadConversations: () => void;
   importOverlayConversation: () => Promise<void>;
+  startNewSession: () => void;
   createConversation: (model?: string) => string;
   selectConversation: (id: string) => void;
   deleteConversation: (id: string) => void;
@@ -237,6 +254,8 @@ interface AppState {
   setSidebarOpen: (open: boolean) => void;
   toggleSystemPanel: () => void;
   setSystemPanelOpen: (open: boolean) => void;
+  sessionMode: 'work' | 'personal';
+  setSessionMode: (mode: 'work' | 'personal') => void;
   viewMode: 'hud' | 'classic';
   setViewMode: (mode: 'hud' | 'classic') => void;
   toggleViewMode: () => void;
@@ -308,12 +327,14 @@ export const useAppStore = create<AppState>((set, get) => {
 
     commandPaletteOpen: false,
     sidebarOpen: true,
-    systemPanelOpen: true,
-    viewMode: (localStorage.getItem('liquidity-view-mode') as 'hud' | 'classic') || 'hud',
-    routeMode: (localStorage.getItem('liquidity-route-mode') as 'auto' | 'fast' | 'deep') || 'auto',
-    webSearch: localStorage.getItem('liquidity-web-search') !== 'false',
-    agenticMode: localStorage.getItem('liquidity-agentic-mode') !== 'false',
-    deepSearch: localStorage.getItem('liquidity-deep-search') === 'true',
+    // Always start with right-side SYSTEM panel hidden cleanly on page load/refresh
+    systemPanelOpen: false,
+    sessionMode: (safeStorageGet('liquidity-session-mode') as 'work' | 'personal') || 'work',
+    viewMode: (safeStorageGet('liquidity-view-mode') as 'hud' | 'classic') || 'hud',
+    routeMode: (safeStorageGet('liquidity-route-mode') as 'auto' | 'fast' | 'deep') || 'auto',
+    webSearch: safeStorageGet('liquidity-web-search') !== 'false',
+    agenticMode: safeStorageGet('liquidity-agentic-mode') !== 'false',
+    deepSearch: safeStorageGet('liquidity-deep-search') === 'true',
 
     optInEnabled: false,
     optInDisplayName: '',
@@ -370,14 +391,29 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
+    startNewSession: () => {
+      const store = loadConversations();
+      store.activeId = null;
+      try {
+        saveConversations(store);
+      } catch {}
+      set({
+        activeId: null,
+        messages: [],
+        selectedModel: 'qwen3:8b',
+        systemPanelOpen: false,
+      });
+    },
+
     createConversation: (model?: string) => {
       const store = loadConversations();
       const conv: Conversation = {
         id: generateId(),
-        title: 'New chat',
+        title: get().sessionMode === 'personal' ? 'Personal chat' : 'New chat',
         createdAt: Date.now(),
         updatedAt: Date.now(),
-        model: model || get().selectedModel || 'default',
+        model: model || get().selectedModel || 'qwen3:8b',
+        mode: get().sessionMode,
         messages: [],
       };
       store.conversations[conv.id] = conv;
@@ -584,10 +620,26 @@ export const useAppStore = create<AppState>((set, get) => {
     setSidebarOpen: (open: boolean) => set({ sidebarOpen: open }),
     toggleSystemPanel: () => set((s) => ({ systemPanelOpen: !s.systemPanelOpen })),
     setSystemPanelOpen: (open: boolean) => set({ systemPanelOpen: open }),
-    setViewMode: (mode: 'hud' | 'classic') => {
+    setSessionMode: (mode: 'work' | 'personal') => {
+      if (get().sessionMode === mode) return;
+      safeStorageSet('liquidity-session-mode', mode);
+      const store = loadConversations();
+      store.activeId = null;
       try {
-        localStorage.setItem('liquidity-view-mode', mode);
+        saveConversations(store);
       } catch {}
+      set({
+        sessionMode: mode,
+        activeId: null,
+        messages: [],
+        selectedModel: 'qwen3:8b',
+        ...(mode === 'personal'
+          ? { agenticMode: false, webSearch: false, deepSearch: false, routeMode: 'fast' as const }
+          : { routeMode: 'auto' as const }),
+      });
+    },
+    setViewMode: (mode: 'hud' | 'classic') => {
+      safeStorageSet('liquidity-view-mode', mode);
       set({ viewMode: mode });
     },
     toggleViewMode: () => {

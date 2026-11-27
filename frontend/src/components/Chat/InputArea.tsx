@@ -110,6 +110,7 @@ export function InputArea() {
   const setAgenticMode = useAppStore((s) => s.setAgenticMode);
   const deepSearch = useAppStore((s) => s.deepSearch);
   const setDeepSearch = useAppStore((s) => s.setDeepSearch);
+  const sessionMode = useAppStore((s) => s.sessionMode);
   const streamState = useAppStore((s) => s.streamState);
   const messages = useAppStore((s) => s.messages);
   const speechEnabled = useAppStore((s) => s.settings.speechEnabled);
@@ -493,10 +494,11 @@ export function InputArea() {
           temperature,
           max_tokens: maxTokens,
           ...(attachmentPayloads.length > 0 ? { attachments: attachmentPayloads } : {}),
-          route_mode: routeMode,
-          web_search: webSearch,
-          agentic_mode: agenticMode,
-          deep_search: deepSearch,
+          route_mode: sessionMode === 'personal' ? 'fast' : routeMode,
+          mode: sessionMode,
+          web_search: sessionMode === 'personal' ? false : webSearch,
+          agentic_mode: sessionMode === 'personal' ? false : agenticMode,
+          deep_search: sessionMode === 'personal' ? false : deepSearch,
         },
         controller.signal,
       )) {
@@ -677,6 +679,7 @@ export function InputArea() {
     temperature,
     maxTokens,
     routeMode,
+    sessionMode,
     webSearch,
     agenticMode,
     deepSearch,
@@ -709,48 +712,50 @@ export function InputArea() {
       onDragLeave={() => setIsDragging(false)}
       onDrop={handleDrop}
     >
-      <div className="mb-2 flex flex-col gap-1">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <ControlToggles
-            webSearch={webSearch}
-            agenticMode={agenticMode}
-            deepSearch={deepSearch}
-            onToggleWebSearch={() => setWebSearch(!webSearch)}
-            onToggleAgenticMode={() => setAgenticMode(!agenticMode)}
-            onToggleDeepSearch={() => setDeepSearch(!deepSearch)}
-            disabled={streamState.isStreaming}
-            variant="classic"
-          />
-          <button
-            type="button"
-            onClick={() => setDeepResearch(!deepResearch)}
-            disabled={streamState.isStreaming}
-            aria-pressed={deepResearch}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs transition-colors cursor-pointer disabled:cursor-default disabled:opacity-50"
-            style={{
-              background: deepResearch ? 'var(--color-accent-subtle)' : 'transparent',
-              border: `1px solid ${deepResearch ? 'var(--color-accent)' : 'var(--color-border)'}`,
-              color: deepResearch ? 'var(--color-accent)' : 'var(--color-text-tertiary)',
-            }}
-            title={deepResearch ? 'Deep Research: on' : 'Deep Research: off'}
-          >
-            <Search size={12} />
-            Deep Research
-          </button>
-        </div>
-        {deepResearch && corpusSync.syncing && corpusSync.itemsSynced > 0 && (
-          <div
-            className="text-[11px] leading-snug"
-            style={{ color: 'var(--color-text-tertiary)' }}
-          >
-            Searching over{' '}
-            <span key={corpusSync.itemsSynced} className="sync-bump" style={{ color: 'var(--color-text-secondary)' }}>
-              {corpusSync.itemsSynced.toLocaleString()}
-            </span>{' '}
-            items — sync in progress, results will improve as more data is indexed.
+      {sessionMode !== 'personal' && (
+        <div className="mb-2 flex flex-col gap-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <ControlToggles
+              webSearch={webSearch}
+              agenticMode={agenticMode}
+              deepSearch={deepSearch}
+              onToggleWebSearch={() => setWebSearch(!webSearch)}
+              onToggleAgenticMode={() => setAgenticMode(!agenticMode)}
+              onToggleDeepSearch={() => setDeepSearch(!deepSearch)}
+              disabled={streamState.isStreaming}
+              variant="classic"
+            />
+            <button
+              type="button"
+              onClick={() => setDeepResearch(!deepResearch)}
+              disabled={streamState.isStreaming}
+              aria-pressed={deepResearch}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs transition-colors cursor-pointer disabled:cursor-default disabled:opacity-50"
+              style={{
+                background: deepResearch ? 'var(--color-accent-subtle)' : 'transparent',
+                border: `1px solid ${deepResearch ? 'var(--color-accent)' : 'var(--color-border)'}`,
+                color: deepResearch ? 'var(--color-accent)' : 'var(--color-text-tertiary)',
+              }}
+              title={deepResearch ? 'Deep Research: on' : 'Deep Research: off'}
+            >
+              <Search size={12} />
+              Deep Research
+            </button>
           </div>
-        )}
-      </div>
+          {deepResearch && corpusSync.syncing && corpusSync.itemsSynced > 0 && (
+            <div
+              className="text-[11px] leading-snug"
+              style={{ color: 'var(--color-text-tertiary)' }}
+            >
+              Searching over{' '}
+              <span key={corpusSync.itemsSynced} className="sync-bump" style={{ color: 'var(--color-text-secondary)' }}>
+                {corpusSync.itemsSynced.toLocaleString()}
+              </span>{' '}
+              items — sync in progress, results will improve as more data is indexed.
+            </div>
+          )}
+        </div>
+      )}
 
       <AttachmentChipList attachments={attachments} onRemove={removeAttachment} variant="classic" />
 

@@ -4,6 +4,8 @@ import { toSpeakableText } from './message-text';
 
 export type TtsState = 'idle' | 'loading' | 'speaking';
 
+export type VoiceProfile = 'default' | 'personal_female';
+
 export interface TtsStore {
   state: TtsState;
   /** id of the message currently loading or speaking, if any. */
@@ -15,6 +17,8 @@ export interface TtsStore {
   available: boolean | null;
   /** Last message spoken by autoplay, so a re-render never repeats it. */
   autoSpokenId: string | null;
+  voiceProfile: VoiceProfile;
+  setVoiceProfile: (profile: VoiceProfile) => void;
   speak: (id: string, text: string) => Promise<void>;
   stop: () => void;
   ensureHealth: () => Promise<void>;
@@ -183,7 +187,13 @@ function enqueueSentence(text: string, currentToken: number): void {
   if (!clean || clean.length < 2) return;
 
   const ac = new AbortController();
-  const blobPromise = synthesizeSpeech(clean, { signal: ac.signal }).catch((err) => {
+  const profile = useTtsStore.getState().voiceProfile;
+  const blobPromise = synthesizeSpeech(
+    clean,
+    profile === 'personal_female'
+      ? { signal: ac.signal, voiceProfile: profile }
+      : { signal: ac.signal },
+  ).catch((err) => {
     if (err instanceof DOMException && err.name === 'AbortError') return null;
     if (err instanceof Error && err.name === 'AbortError') return null;
     throw err;
@@ -262,6 +272,9 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
   errorId: null,
   available: null,
   autoSpokenId: null,
+  voiceProfile: 'default',
+
+  setVoiceProfile: (voiceProfile: VoiceProfile) => set({ voiceProfile }),
 
   ensureHealth: () => {
     if (healthProbe) return healthProbe;
@@ -345,7 +358,13 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
     controller = ac;
 
     try {
-      const blob = await synthesizeSpeech(trimmed, { signal: ac.signal });
+      const profile = get().voiceProfile;
+      const blob = await synthesizeSpeech(
+        trimmed,
+        profile === 'personal_female'
+          ? { signal: ac.signal, voiceProfile: profile }
+          : { signal: ac.signal },
+      );
       if (mine !== token) return;
 
       const url = URL.createObjectURL(blob);

@@ -162,6 +162,38 @@
     color-scheme: dark;
   }
 
+  /* Personal Companion Mode: Deep Black (#05070D) + Electric/Soft Blue (#2563EB / #38BDF8) */
+  :root[data-session-mode='personal'],
+  :root[data-session-mode='personal'].dark,
+  :root[data-session-mode='personal'].light {
+    --color-bg: #05070d;
+    --color-bg-secondary: #0a101f;
+    --color-bg-tertiary: #111b33;
+    --color-surface: #0a101f;
+    --color-sidebar: rgba(5, 7, 13, 0.94);
+    --color-border: rgba(56, 189, 248, 0.2);
+    --color-border-subtle: rgba(37, 99, 235, 0.16);
+
+    --color-text: #f0f9ff;
+    --color-text-secondary: #93c5fd;
+    --color-text-tertiary: #60a5fa;
+    --color-text-inverse: #05070d;
+
+    --color-accent: #38bdf8;
+    --color-accent-hover: #60a5fa;
+    --color-accent-subtle: rgba(37, 99, 235, 0.24);
+    --color-accent-glow: rgba(56, 189, 248, 0.3);
+
+    --color-code-bg: #080c17;
+    --color-input-bg: #090f1d;
+    --color-input-border: rgba(56, 189, 248, 0.28);
+
+    --color-user-bubble: rgba(37, 99, 235, 0.28);
+    --color-user-bubble-text: #f0f9ff;
+    --color-on-accent: #05070d;
+    color-scheme: dark;
+  }
+
   * {
     margin: 0;
     padding: 0;

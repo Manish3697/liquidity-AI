@@ -358,7 +358,11 @@ export interface SpeechHealth {
   reason?: string;
 }
 
-export async function transcribeAudio(audioBlob: Blob, filename = 'recording.webm'): Promise<TranscriptionResult> {
+export async function transcribeAudio(
+  audioBlob: Blob,
+  filename = 'recording.webm',
+  opts: { language?: string; mode?: 'work' | 'personal' } = {},
+): Promise<TranscriptionResult> {
   if (isTauri()) {
     try {
       const buffer = await audioBlob.arrayBuffer();
@@ -373,6 +377,8 @@ export async function transcribeAudio(audioBlob: Blob, filename = 'recording.web
   }
   const formData = new FormData();
   formData.append('file', audioBlob, filename);
+  if (opts.language) formData.append('language', opts.language);
+  if (opts.mode) formData.append('mode', opts.mode);
   let res = await apiFetch(`/v1/audio/transcriptions`, {
     method: 'POST',
     body: formData,
@@ -408,13 +414,14 @@ export interface TtsHealth {
 
 export async function synthesizeSpeech(
   text: string,
-  opts: { voiceId?: string; speed?: number; signal?: AbortSignal } = {},
+  opts: { voiceId?: string; voiceProfile?: 'default' | 'personal_female'; speed?: number; signal?: AbortSignal } = {},
 ): Promise<Blob> {
   const payload = {
     input: text,
     text,
     voice: opts.voiceId || 'af_heart',
     voice_id: opts.voiceId,
+    ...(opts.voiceProfile ? { voice_profile: opts.voiceProfile } : {}),
     speed: opts.speed ?? 1.0,
   };
   let res = await apiFetch(`/v1/audio/speech`, {

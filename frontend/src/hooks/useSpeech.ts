@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { transcribeAudio, fetchSpeechHealth } from '../lib/api';
+import { useAppStore } from '../lib/store';
 
 export type SpeechState = 'idle' | 'recording' | 'transcribing';
 
@@ -97,7 +98,11 @@ export function useSpeech(options?: UseSpeechOptions) {
         }
 
         try {
-          const result = await transcribeAudio(blob);
+          const mode = useAppStore.getState().sessionMode;
+          const result = await transcribeAudio(blob, 'recording.webm', {
+            language: mode === 'personal' ? 'ta' : 'auto',
+            mode,
+          });
           setState('idle');
           resolve(result.text);
         } catch (err) {
