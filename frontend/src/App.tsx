@@ -69,21 +69,32 @@ export default function App() {
   }, [importOverlay]);
 
   // Wait for desktop setup so a startup request cannot clear the models
-  // SetupScreen loaded before handing off to chat.
+  // SetupScreen loaded before handing off to chat. Retry every 2s if backend
+  // is still booting so no manual F5 refresh is ever needed.
   useEffect(() => {
     if (!setupDone) return;
     let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
     setModelsLoading(true);
-    fetchModels()
-      .then((m) => {
-        if (!cancelled) setModels(m);
-      })
-      // Preserve models already loaded by setup if this refresh fails.
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setModelsLoading(false);
-      });
-    return () => { cancelled = true; };
+
+    const loadModels = () => {
+      fetchModels()
+        .then((m) => {
+          if (cancelled) return;
+          setModels(m);
+          setModelsLoading(false);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          retryTimer = setTimeout(loadModels, 2000);
+        });
+    };
+
+    loadModels();
+    return () => {
+      cancelled = true;
+      if (retryTimer !== null) clearTimeout(retryTimer);
+    };
   }, [setupDone, setModels, setModelsLoading]);
 
   // Fetch server info
