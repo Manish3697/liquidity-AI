@@ -108,6 +108,7 @@ DEFAULT_FAST_SYSTEM_PROMPT = (
     "If asked who or what you are, identify yourself as Liquidity AI. "
     "If the user's message contains minor speech-to-text typos or phonetic misspellings, "
     "silently understand and respond to the intended word without repeating or quoting the broken spelling. "
+    "For simple greetings like 'hi' or 'hello', reply warmly in one very short sentence (under 10 words). "
     "Respond helpfully, concisely, and accurately."
 )
 
@@ -282,12 +283,12 @@ def resolve_power_aware_model(
     requested_model: str | None,
     route_mode: str = "auto",
 ) -> tuple[str, bool]:
-    """Select active model with automatic battery power protection in Auto mode.
+    """Select active model with low-battery protection in Auto mode.
 
-    When running unplugged on battery (``power_plugged is False``) in ``auto``
-    mode and targeting the heavier default ``qwen3:8b``, automatically step
-    down to ``qwen3.5:2b`` (~2.3 GB VRAM) to prevent thermal/power throttling.
-    Returns ``(effective_model, battery_saver_active)``.
+    When running unplugged on low battery (``power_plugged is False`` and
+    ``percent <= 30``) in ``auto`` mode and targeting ``qwen3:8b``, step
+    down to ``qwen3.5:2b`` (~2.3 GB VRAM). On normal battery (>30%) or AC,
+    preserve pinned ``qwen3:8b`` to avoid costly VRAM unload/reload stalls.
     """
     model = (requested_model or "").strip() or FAST_MODEL
     mode = (route_mode or "auto").strip().lower()
@@ -305,7 +306,7 @@ def resolve_power_aware_model(
     except Exception:
         bat = None
 
-    if bat is not None and bat.power_plugged is False:
+    if bat is not None and bat.power_plugged is False and (bat.percent is not None and bat.percent <= 30):
         return BATTERY_FAST_MODEL, True
 
     return model, False
@@ -366,6 +367,16 @@ def _format_messages_for_ollama(
     return formatted
 
 
+_FAST_ASYNC_CLIENT: httpx.AsyncClient | None = None
+
+
+def _get_fast_async_client() -> httpx.AsyncClient:
+    global _FAST_ASYNC_CLIENT
+    if _FAST_ASYNC_CLIENT is None or _FAST_ASYNC_CLIENT.is_closed:
+        _FAST_ASYNC_CLIENT = httpx.AsyncClient(timeout=120.0)
+    return _FAST_ASYNC_CLIENT
+
+
 async def stream_fast_reply(
     messages: Sequence[dict[str, Any] | Any],
     model: str = FAST_MODEL,
@@ -384,6 +395,7 @@ async def stream_fast_reply(
         "messages": formatted,
         "stream": True,
         "think": bool(think),
+        "keep_alive": -1,
         "options": {
             "temperature": temperature,
             "num_predict": max_tokens,
@@ -392,44 +404,44 @@ async def stream_fast_reply(
         },
     }
 
-    async with httpx.AsyncClient(timeout=120.0) as client:
-        try:
-            async with client.stream("POST", f"{target_host}/api/chat", json=payload) as resp:
-                if resp.status_code == 404 and model != "qwen3.5:2b":
-                    # Fallback to secondary local model if FAST_MODEL not found
-                    payload["model"] = "qwen3.5:2b"
-                    async with client.stream("POST", f"{target_host}/api/chat", json=payload) as fb_resp:
-                        fb_resp.raise_for_status()
-                        async for line in fb_resp.aiter_lines():
-                            if not line:
-                                continue
-                            try:
-                                data = json.loads(line)
-                                token = data.get("message", {}).get("content", "")
-                                if token:
-                                    yield token
-                                if data.get("done"):
-                                    break
-                            except Exception:
-                                pass
-                    return
+    client = _get_fast_async_client()
+    try:
+        async with client.stream("POST", f"{target_host}/api/chat", json=payload) as resp:
+            if resp.status_code == 404 and model != "qwen3.5:2b":
+                # Fallback to secondary local model if FAST_MODEL not found
+                payload["model"] = "qwen3.5:2b"
+                async with client.stream("POST", f"{target_host}/api/chat", json=payload) as fb_resp:
+                    fb_resp.raise_for_status()
+                    async for line in fb_resp.aiter_lines():
+                        if not line:
+                            continue
+                        try:
+                            data = json.loads(line)
+                            token = data.get("message", {}).get("content", "")
+                            if token:
+                                yield token
+                            if data.get("done"):
+                                break
+                        except Exception:
+                            pass
+                return
 
-                resp.raise_for_status()
-                async for line in resp.aiter_lines():
-                    if not line:
-                        continue
-                    try:
-                        data = json.loads(line)
-                        token = data.get("message", {}).get("content", "")
-                        if token:
-                            yield token
-                        if data.get("done"):
-                            break
-                    except Exception:
-                        pass
-        except Exception as exc:
-            logger.error("Fast reply stream error: %s", exc)
-            raise
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if not line:
+                    continue
+                try:
+                    data = json.loads(line)
+                    token = data.get("message", {}).get("content", "")
+                    if token:
+                        yield token
+                    if data.get("done"):
+                        break
+                except Exception:
+                    pass
+    except Exception as exc:
+        logger.error("Fast reply stream error: %s", exc)
+        raise
 
 
 async def generate_fast_reply(

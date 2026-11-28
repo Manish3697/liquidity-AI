@@ -160,11 +160,21 @@ def test_resolve_power_aware_model(monkeypatch):
     monkeypatch.setattr(
         fast_router.psutil,
         "sensors_battery",
-        lambda: SimpleNamespace(percent=50, power_plugged=False),
+        lambda: SimpleNamespace(percent=20, power_plugged=False),
     )
     eff, bat_saver = fast_router.resolve_power_aware_model("qwen3:8b", route_mode="auto")
     assert eff == "qwen3.5:2b"
     assert bat_saver is True
+
+    # Normal unplugged battery (>30%) preserves pinned qwen3:8b without reloading
+    monkeypatch.setattr(
+        fast_router.psutil,
+        "sensors_battery",
+        lambda: SimpleNamespace(percent=65, power_plugged=False),
+    )
+    eff_mid, bat_mid = fast_router.resolve_power_aware_model("qwen3:8b", route_mode="auto")
+    assert eff_mid == "qwen3:8b"
+    assert bat_mid is False
 
     # Manual/explicit Fast or Deep still keeps user's chosen model unless Auto
     eff_deep, bat_deep = fast_router.resolve_power_aware_model("qwen3:8b", route_mode="deep")

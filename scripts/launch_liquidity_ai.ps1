@@ -138,8 +138,30 @@ if (-not ($backendUp -and $frontendUp)) {
 }
 
 if ($WarmupOnly) {
+    # Wait up to 30s on logon warmup so qwen3:8b loads cleanly and pins in RTX 4050 VRAM (keep_alive=-1)
+    if (Test-HttpOk -Url $OllamaUrl) {
+        Write-LauncherLog "Pinning qwen3:8b into VRAM (keep_alive=-1, num_ctx=4096, num_thread=6)..."
+        try {
+            $warmupBody = '{"model":"qwen3:8b","prompt":"hi","stream":false,"keep_alive":-1,"options":{"num_ctx":4096,"num_thread":6,"num_predict":1}}'
+            Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/generate" -Method Post -ContentType "application/json" -Body $warmupBody -TimeoutSec 30 | Out-Null
+            $chatWarmBody = '{"model":"qwen3:8b","messages":[{"role":"system","content":"You are Liquidity AI, a helpful AI assistant running locally on the user''s own hardware. You are not a cloud service, and you are not Claude, ChatGPT, Gemini, or any other branded assistant. If asked who or what you are, identify yourself as Liquidity AI. If the user''s message contains minor speech-to-text typos or phonetic misspellings, silently understand and respond to the intended word without repeating or quoting the broken spelling. Respond helpfully, concisely, and accurately."},{"role":"user","content":"hi"}],"stream":false,"think":false,"keep_alive":-1,"options":{"num_ctx":4096,"num_thread":6,"num_predict":1}}'
+            Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/chat" -Method Post -ContentType "application/json" -Body $chatWarmBody -TimeoutSec 30 | Out-Null
+            Write-LauncherLog "qwen3:8b pinned in VRAM cleanly."
+        } catch {
+            Write-LauncherLog "qwen3:8b warmup note: $($_.Exception.Message)" "WARN"
+        }
+    }
     Write-LauncherLog "WarmupOnly complete; skipping Chrome launch."
     exit 0
+}
+
+# Fire-and-forget background 1-token warmup so qwen3:8b stays pinned in VRAM without delaying Chrome window
+if (Test-HttpOk -Url $OllamaUrl) {
+    Write-LauncherLog "Triggering background 1-token VRAM warmup (keep_alive=-1, num_ctx=4096, num_thread=6)..."
+    try {
+        $warmupCmd = "try { Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/generate' -Method Post -ContentType 'application/json' -Body '{""model"":""qwen3:8b"",""prompt"":""hi"",""stream"":false,""keep_alive"":-1,""options"":{""num_ctx"":4096,""num_thread"":6,""num_predict"":1}}' -TimeoutSec 30 | Out-Null; Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/chat' -Method Post -ContentType 'application/json' -Body '{""model"":""qwen3:8b"",""messages"":[{""role"":""system"",""content"":""You are Liquidity AI, a helpful AI assistant running locally on the user\u0027s own hardware. Respond helpfully, concisely, and accurately.""},{""role"":""user"",""content"":""hi""}],""stream"":false,""think"":false,""keep_alive"":-1,""options"":{""num_ctx"":4096,""num_thread"":6,""num_predict"":1}}' -TimeoutSec 30 | Out-Null } catch {}"
+        Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile", "-WindowStyle", "Hidden", "-Command", $warmupCmd -WindowStyle Hidden
+    } catch {}
 }
 
 # 3. Open Liquidity AI directly in Google Chrome app mode cleanly

@@ -170,10 +170,12 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
                         fn["arguments"] = json.loads(args)
                     except (json.JSONDecodeError, TypeError):
                         pass
+        keep_alive = kwargs.get("keep_alive")
         payload: Dict[str, Any] = {
             "model": model,
             "messages": msg_dicts,
             "stream": False,
+            "keep_alive": -1 if keep_alive is None else keep_alive,
             "options": _ollama_request_options(
                 temperature=temperature,
                 max_tokens=max_tokens,
@@ -292,10 +294,12 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
         max_tokens: int = 1024,
         **kwargs: Any,
     ) -> AsyncIterator[str]:
+        keep_alive = kwargs.get("keep_alive")
         payload: Dict[str, Any] = {
             "model": model,
             "messages": messages_to_dicts(messages),
             "stream": True,
+            "keep_alive": -1 if keep_alive is None else keep_alive,
             "options": _ollama_request_options(
                 temperature=temperature,
                 max_tokens=max_tokens,
@@ -391,10 +395,12 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
                     except (json.JSONDecodeError, TypeError):
                         pass
 
+        keep_alive = kwargs.get("keep_alive")
         payload: Dict[str, Any] = {
             "model": model,
             "messages": msg_dicts,
             "stream": True,
+            "keep_alive": -1 if keep_alive is None else keep_alive,
             "options": _ollama_request_options(
                 temperature=temperature,
                 max_tokens=max_tokens,

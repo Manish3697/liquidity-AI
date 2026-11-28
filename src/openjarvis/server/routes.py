@@ -1430,6 +1430,7 @@ def _recover_from_browser_refusal(agent: Any, model: str, input_text: str, resul
                 temperature=0.3,
                 max_tokens=1024,
                 think=False,
+                keep_alive=-1,
                 num_ctx=4096,
                 num_thread=6,
             )
