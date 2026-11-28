@@ -279,6 +279,45 @@ def classify_route(
     )
 
 
+_CODING_TASK_PATTERNS = (
+    re.compile(r"\b(architect|elephant[-_\s]*goldfish|multi-?file)\b", re.IGNORECASE),
+    re.compile(
+        r"\b(implement|build|create|write|develop|refactor|scaffold)\s+(?:a\s+|an\s+|the\s+)?"
+        r"(?:python\s+|typescript\s+|multi-?file\s+)?(?:module|package|script|library|class|api|service|app|cli|calculator|parser|utility|tests?)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(with\s+(?:pytest|unit\s+tests?)|write\s+(?:pytest|unit\s+tests?)|and\s+test\s+it)\b", re.IGNORECASE),
+    re.compile(r"\.(?:py|ts|tsx|js)\b.*\b(and|with)\b.*\b(test|pytest|fix|verify)\b", re.IGNORECASE),
+)
+
+
+def is_coding_task(message: str) -> bool:
+    """Return True when *message* requests creating, refactoring, or testing code."""
+    text = (message or "").strip()
+    if not text:
+        return False
+    return any(p.search(text) for p in _CODING_TASK_PATTERNS)
+
+
+def should_use_architect_pipeline(
+    message: str,
+    *,
+    route_mode: str = "auto",
+    deep_search: bool = False,
+    agentic_mode: bool = True,
+    is_personal: bool = False,
+) -> bool:
+    """Return True when Elephant-Goldfish Architect mode should handle this request."""
+    if is_personal or not agentic_mode:
+        return False
+    mode = (route_mode or "auto").strip().lower()
+    if mode in ("architect", "code", "architect_code"):
+        return True
+    if deep_search and is_coding_task(message):
+        return True
+    return False
+
+
 def resolve_power_aware_model(
     requested_model: str | None,
     route_mode: str = "auto",
@@ -477,10 +516,12 @@ __all__ = [
     "FAST_MODEL",
     "build_language_instruction",
     "classify_route",
+    "is_coding_task",
     "is_simple_question",
     "get_ollama_host",
     "get_personal_system_prompt",
     "resolve_power_aware_model",
+    "should_use_architect_pipeline",
     "stream_fast_reply",
     "generate_fast_reply",
 ]

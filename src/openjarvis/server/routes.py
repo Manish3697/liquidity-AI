@@ -463,13 +463,46 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
 
     route_mode = (request_body.route_mode or "auto").strip().lower()
     raw_user_query = query_text_for_complexity
+
+    from openjarvis.core.fast_router import should_use_architect_pipeline
+
+    if (
+        _is_real_engine
+        and not request_body.tools
+        and not attached_images
+        and should_use_architect_pipeline(
+            raw_user_query,
+            route_mode=route_mode,
+            deep_search=request_body.deep_search,
+            agentic_mode=request_body.agentic_mode,
+            is_personal=is_personal_mode,
+        )
+    ):
+        if request_body.stream:
+            return await _handle_architect_stream(
+                request_body,
+                ollama_host,
+                model=model,
+                bus=getattr(request.app.state, "bus", None),
+                memory_service=getattr(request.app.state, "memory_service", None),
+                complexity_info=complexity_info,
+            )
+        return await _handle_architect_direct(
+            request_body,
+            ollama_host,
+            model=model,
+            bus=getattr(request.app.state, "bus", None),
+            memory_service=getattr(request.app.state, "memory_service", None),
+            complexity_info=complexity_info,
+        )
+
     if is_personal_mode:
         is_simple = bool(_is_real_engine and not request_body.tools and not attached_images)
     elif request_body.deep_search:
         is_simple = False
     elif not request_body.agentic_mode:
         is_simple = bool(_is_real_engine and not request_body.tools and not attached_images)
-    elif route_mode == "deep":
+    elif route_mode in ("deep", "architect", "code", "architect_code"):
         is_simple = False
     elif route_mode == "fast":
         is_simple = bool(_is_real_engine and not request_body.tools and not attached_images)
@@ -1095,6 +1128,200 @@ async def _handle_fast_stream(
                 full_content,
                 bus=bus,
                 source="server.chat.fast_stream",
+                chat_id=getattr(req, "chat_id", None),
+                mode=req.mode or "work",
+            )
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
+    )
+
+
+async def _handle_architect_direct(
+    req: ChatCompletionRequest,
+    ollama_host: str,
+    *,
+    model: str = "qwen3:8b",
+    bus=None,
+    memory_service=None,
+    complexity_info=None,
+) -> ChatCompletionResponse:
+    """Run Elephant-Goldfish two-stage coding pipeline synchronously for stream=False."""
+    from openjarvis.agents.elephant_goldfish import run_elephant_goldfish_pipeline
+    from openjarvis.server.models import (
+        ChatCompletionResponse,
+        Choice,
+        ChoiceMessage,
+        UsageInfo,
+    )
+
+    query_text = ""
+    for m in reversed(req.messages):
+        if m.role == "user" and m.content:
+            query_text = m.content
+            break
+
+    res = await run_elephant_goldfish_pipeline(
+        query_text,
+        model=model or "qwen3:8b",
+        ollama_host=ollama_host,
+    )
+    _record_completed_exchange(
+        memory_service,
+        query_text,
+        res.summary_markdown,
+        bus=bus,
+        source="server.chat.architect",
+        chat_id=getattr(req, "chat_id", None),
+        mode=req.mode or "work",
+    )
+    return ChatCompletionResponse(
+        model=model,
+        choices=[Choice(message=ChoiceMessage(role="assistant", content=res.summary_markdown), finish_reason="stop")],
+        usage=UsageInfo(
+            prompt_tokens=len(query_text.split()),
+            completion_tokens=len(res.summary_markdown.split()),
+            total_tokens=len(query_text.split()) + len(res.summary_markdown.split()),
+        ),
+        complexity=complexity_info,
+    )
+
+
+async def _handle_architect_stream(
+    req: ChatCompletionRequest,
+    ollama_host: str,
+    *,
+    model: str = "qwen3:8b",
+    bus=None,
+    memory_service=None,
+    complexity_info=None,
+):
+    """Run Elephant -> Goldfish -> Harness pipeline while streaming live SSE progress."""
+    import json as _json
+
+    from openjarvis.agents.elephant_goldfish import run_elephant_goldfish_pipeline
+    from openjarvis.server.models import (
+        ChatCompletionChunk,
+        DeltaMessage,
+        StreamChoice,
+    )
+
+    chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+    query_text = ""
+    for m in reversed(req.messages):
+        if m.role == "user" and m.content:
+            query_text = m.content
+            break
+
+    async def generate():
+        first_chunk = ChatCompletionChunk(
+            id=chunk_id,
+            model=model,
+            choices=[StreamChoice(delta=DeltaMessage(role="assistant"))],
+        )
+        yield f"data: {first_chunk.model_dump_json()}\n\n"
+        yield f"event: agent_turn_start\ndata: {_json.dumps({'agent': 'elephant_goldfish', 'input': query_text[:200]})}\n\n"
+
+        queue: asyncio.Queue[dict | None] = asyncio.Queue()
+
+        def _on_progress(evt: dict) -> None:
+            queue.put_nowait(evt)
+
+        async def _runner():
+            try:
+                return await run_elephant_goldfish_pipeline(
+                    query_text,
+                    model=model or "qwen3:8b",
+                    ollama_host=ollama_host,
+                    progress_cb=_on_progress,
+                )
+            finally:
+                queue.put_nowait(None)
+
+        task = asyncio.create_task(_runner())
+
+        try:
+            while True:
+                evt = await queue.get()
+                if evt is None:
+                    break
+                stage = evt.get("stage", "")
+                if stage == "elephant_start":
+                    payload_ev = {"tool": "elephant_architect", "arguments": {"task": query_text[:120]}}
+                    yield f"event: tool_call_start\ndata: {_json.dumps(payload_ev)}\n\n"
+                elif stage == "elephant_done":
+                    spec_path_str = evt.get("spec_path", ".egm_spec.md")
+                    payload_ev = {
+                        "tool": "elephant_architect",
+                        "success": True,
+                        "latency": 0.1,
+                        "result": f"Spec saved: {spec_path_str}",
+                    }
+                    yield f"event: tool_call_end\ndata: {_json.dumps(payload_ev)}\n\n"
+                elif stage == "goldfish_step_start":
+                    fp_str = evt.get("file_path", "file")
+                    payload_ev = {
+                        "tool": f"goldfish:{fp_str}",
+                        "arguments": {"step": evt.get("step_id"), "title": evt.get("title")},
+                    }
+                    yield f"event: tool_call_start\ndata: {_json.dumps(payload_ev)}\n\n"
+                elif stage == "goldfish_step_done":
+                    fp_str = evt.get("file_path", "file")
+                    retries = evt.get("retries", 0)
+                    toks = evt.get("input_tokens_est", 0)
+                    payload_ev = {
+                        "tool": f"goldfish:{fp_str}",
+                        "success": bool(evt.get("success")),
+                        "latency": 0.1,
+                        "result": f"retries={retries}, tokens~{toks}",
+                    }
+                    yield f"event: tool_call_end\ndata: {_json.dumps(payload_ev)}\n\n"
+                elif stage == "harness_verify":
+                    payload_ev = {"tool": "code_harness_verify", "arguments": {"workspace": evt.get("workspace", "")}}
+                    yield f"event: tool_call_start\ndata: {_json.dumps(payload_ev)}\n\n"
+                elif stage == "pipeline_done":
+                    payload_ev = {
+                        "tool": "code_harness_verify",
+                        "success": bool(evt.get("passed")),
+                        "latency": 0.1,
+                        "result": "Verified syntax and tests",
+                    }
+                    yield f"event: tool_call_end\ndata: {_json.dumps(payload_ev)}\n\n"
+
+            res = await task
+            content = res.summary_markdown
+        except Exception as exc:
+            logging.getLogger("openjarvis.server").error("Architect pipeline error: %s", exc, exc_info=True)
+            content = f"Elephant–Goldfish pipeline encountered an error: {exc}"
+
+        content_chunk = ChatCompletionChunk(
+            id=chunk_id,
+            model=model,
+            choices=[StreamChoice(delta=DeltaMessage(content=content))],
+        )
+        yield f"data: {content_chunk.model_dump_json()}\n\n"
+
+        finish_chunk = ChatCompletionChunk(
+            id=chunk_id,
+            model=model,
+            choices=[StreamChoice(delta=DeltaMessage(), finish_reason="stop")],
+        )
+        finish_dict = _json.loads(finish_chunk.model_dump_json())
+        finish_dict["telemetry"] = {"engine": "elephant_goldfish", "architect_mode": True}
+        if complexity_info is not None:
+            finish_dict["complexity"] = complexity_info.model_dump()
+        yield f"data: {_json.dumps(finish_dict)}\n\n"
+
+        if content:
+            _record_completed_exchange(
+                memory_service,
+                query_text,
+                content,
+                bus=bus,
+                source="server.chat.architect_stream",
                 chat_id=getattr(req, "chat_id", None),
                 mode=req.mode or "work",
             )

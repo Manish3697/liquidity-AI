@@ -17,6 +17,7 @@ import {
   Brain,
   Languages,
   Volume2,
+  Code2,
 } from 'lucide-react';
 import type { AttachedFile, ModelInfo, RouteMode } from '../types';
 import { formatFileSize } from '../lib/attachments';
@@ -147,6 +148,7 @@ const ROUTE_MODES: Array<{
   { id: 'auto', label: 'Auto', description: 'Fast lane for chat, tools when needed', icon: Sparkles },
   { id: 'fast', label: 'Fast', description: 'Direct low-latency reply (no tools)', icon: Zap },
   { id: 'deep', label: 'Deep', description: 'Full local OS & browser agent tools', icon: Wrench },
+  { id: 'architect', label: 'Architect', description: 'Elephant-Goldfish coding spec + test loop', icon: Code2 },
 ];
 
 const SUGGESTED_LOCAL_MODELS = [
@@ -308,7 +310,7 @@ export function ModelModeSwitcher({
           >
             Routing Mode
           </div>
-          <div className="grid grid-cols-3 gap-1 pt-0.5">
+          <div className="grid grid-cols-2 gap-1 pt-0.5">
             {ROUTE_MODES.map((mode) => {
               const Icon = mode.icon;
               const active = routeMode === mode.id;

@@ -115,7 +115,7 @@ export interface LiveEnergyMetrics {
   duration_s: number;
 }
 
-export type RouteMode = 'auto' | 'fast' | 'deep';
+export type RouteMode = 'auto' | 'fast' | 'deep' | 'architect';
 export type SessionMode = 'work' | 'personal';
 
 export type AttachmentKind =

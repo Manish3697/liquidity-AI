@@ -53,6 +53,7 @@ _BUILTIN_TOOL_MODULES = (
     "windows_os",
     "office_tools",
     "nex_browser_agent",
+    "code_harness",
 )
 
 for _name in _BUILTIN_TOOL_MODULES:

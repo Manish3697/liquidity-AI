@@ -41,6 +41,9 @@ _WINDOWS_OS_TOOLS = frozenset(
         "create_document_file",
         "nex_browse_task",
         "browser_action",
+        "run_workspace_tests",
+        "check_code_syntax",
+        "preview_git_diff",
     }
 )
 

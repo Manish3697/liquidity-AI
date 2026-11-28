@@ -260,8 +260,8 @@ interface AppState {
   viewMode: 'hud' | 'classic';
   setViewMode: (mode: 'hud' | 'classic') => void;
   toggleViewMode: () => void;
-  routeMode: 'auto' | 'fast' | 'deep';
-  setRouteMode: (mode: 'auto' | 'fast' | 'deep') => void;
+  routeMode: 'auto' | 'fast' | 'deep' | 'architect';
+  setRouteMode: (mode: 'auto' | 'fast' | 'deep' | 'architect') => void;
   webSearch: boolean;
   setWebSearch: (enabled: boolean) => void;
   agenticMode: boolean;
@@ -338,7 +338,7 @@ export const useAppStore = create<AppState>((set, get) => {
     systemPanelOpen: false,
     sessionMode: (safeStorageGet('liquidity-session-mode') as 'work' | 'personal') || 'work',
     viewMode: (safeStorageGet('liquidity-view-mode') as 'hud' | 'classic') || 'hud',
-    routeMode: (safeStorageGet('liquidity-route-mode') as 'auto' | 'fast' | 'deep') || 'auto',
+    routeMode: (safeStorageGet('liquidity-route-mode') as 'auto' | 'fast' | 'deep' | 'architect') || 'auto',
     webSearch: safeStorageGet('liquidity-web-search') !== 'false',
     agenticMode: safeStorageGet('liquidity-agentic-mode') !== 'false',
     deepSearch: safeStorageGet('liquidity-deep-search') === 'true',
@@ -698,7 +698,7 @@ export const useAppStore = create<AppState>((set, get) => {
       } catch {}
       set({ viewMode: next });
     },
-    setRouteMode: (mode: 'auto' | 'fast' | 'deep') => {
+    setRouteMode: (mode: 'auto' | 'fast' | 'deep' | 'architect') => {
       try {
         localStorage.setItem('liquidity-route-mode', mode);
       } catch {}
