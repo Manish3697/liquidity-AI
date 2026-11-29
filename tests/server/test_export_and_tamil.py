@@ -9,15 +9,20 @@ from openjarvis.server import api_routes, export_routes, offline_audio
 
 
 def test_spoken_tamil_normalizer_and_voice_prosody():
-    stiff = "நான் நல்லபடி இருக்கிறேன். நீங்கள் எப்படி இருக்கிறீர்கள்? நான் உங்களுக்கு உதவ விரும்புகிறேன்."
-    spoken = offline_audio.to_natural_spoken_tamil(stiff)
+    stiff = "நான் நல்லபடி இருக்கிறேன். நீங்கள் எப்படி இருக்கிறீர்கள்? நான் உங்களுக்கு உதவ விரும்புகிறேன். பேசலாம்! 😊"
+    cleaned = offline_audio._strip_for_tts(stiff)
+    assert "😊" not in cleaned
+    spoken = offline_audio.to_colloquial_tamil(cleaned)
     assert "நல்லா இருக்கேன்" in spoken
     assert "நீங்க எப்படி இருக்கீங்க?" in spoken
-    assert "நல்லபடி இருக்கிறேன்" not in spoken
-    assert "உதவ விரும்புகிறேன்" not in spoken
+    assert "உதவ தயாரா இருக்கேன்" in spoken
+    assert "பேசலாம்!" in spoken
+    assert "ஹே" not in spoken
 
     voice, rate, pitch = offline_audio._select_personal_female_edge_voice("நல்லா இருக்கேன்!")
-    assert (voice, rate, pitch) == ("ta-IN-PallaviNeural", "+2%", "+3Hz")
+    assert (voice, rate, pitch) == ("ta-IN-PallaviNeural", "-6%", "-1Hz")
+    en_voice, en_rate, en_pitch = offline_audio._select_personal_female_edge_voice("Hello there!")
+    assert (en_voice, en_rate, en_pitch) == ("en-IN-NeerjaNeural", "-4%", "-1Hz")
 
 
 def test_export_chat_txt_pdf_docx():

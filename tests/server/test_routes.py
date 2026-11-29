@@ -2295,11 +2295,11 @@ class TestContextTrimAndStreamingRefusalRecovery:
         assert "பேச்சுத் தமிழ்" in (captured["system_prompt"] or "") or "நல்லா இருக்கேன்" in (captured["system_prompt"] or "")
         assert "வணக்கம்" in resp.json()["choices"][0]["message"]["content"]
 
-        # Verify PallaviNeural (+2%, +3Hz) for Tamil vs NeerjaNeural (-2%, +1Hz) for English
+        # Verify PallaviNeural (-6%, -1Hz) for Tamil vs NeerjaNeural (-4%, -1Hz) for English
         v_ta, r_ta, p_ta = offline_audio._select_personal_female_edge_voice("எப்படி இருக்கீங்க?")
         v_en, r_en, p_en = offline_audio._select_personal_female_edge_voice("How was your day?")
-        assert (v_ta, r_ta, p_ta) == ("ta-IN-PallaviNeural", "+2%", "+3Hz")
-        assert (v_en, r_en, p_en) == ("en-IN-NeerjaNeural", "-2%", "+1Hz")
+        assert (v_ta, r_ta, p_ta) == ("ta-IN-PallaviNeural", "-6%", "-1Hz")
+        assert (v_en, r_en, p_en) == ("en-IN-NeerjaNeural", "-4%", "-1Hz")
 
         # Verify /v1/audio/speech returns clean audio/mpeg when Edge-TTS personal_female runs
         called_args = []
@@ -2323,7 +2323,7 @@ class TestContextTrimAndStreamingRefusalRecovery:
         # Verify Tamil text never routes into robotic Windows pyttsx3 SAPI5 when Edge-TTS fails offline
         sapi_calls = []
         mms_calls = []
-        monkeypatch.setattr(offline_audio, "rewrite_for_fluent_tamil_speech", lambda t: "கவலைப்படாதீங்க, நான் இருக்கேன்.")
+        monkeypatch.setattr(offline_audio, "prepare_tamil_speech_text", lambda t: "கவலைப்படாதீங்க, நான் இருக்கேன்.")
         async def _fail_edge(_text):
             raise RuntimeError("offline")
         monkeypatch.setattr(offline_audio, "_synthesize_edge_tts_mp3_async", _fail_edge)
@@ -2396,37 +2396,66 @@ class TestContextTrimAndStreamingRefusalRecovery:
 
 
 class TestTamilFluencyAndModelRouting:
-    def test_colloquial_tamil_speech_rewriter_preserves_loanwords_and_pauses(self, monkeypatch):
+    def test_deterministic_colloquial_tamil_stripping_and_single_pass_mp3(self, monkeypatch):
+        import asyncio
+        import sys
+        import types
         from openjarvis.server import offline_audio
 
-        captured = {}
+        raw = "Sure thing! **Let's** chat `calmly` at https://example.com 😊"
+        cleaned = offline_audio._strip_for_tts(raw)
+        assert "😊" not in cleaned
+        assert "*" not in cleaned
+        assert "`" not in cleaned
+        assert "https://example.com" not in cleaned
+        assert "Sure thing!" in cleaned
 
-        def _fake_post(url, json=None, timeout=None):
-            captured["url"] = url
-            captured["payload"] = json
-            resp = MagicMock()
-            resp.status_code = 200
-            resp.json.return_value = {
-                "message": {
-                    "content": "ஹே... ரொம்ப tired ah இருக்கீங்களா? சரி விடுங்க, கொஞ்சம் relax பண்ணுங்க, okay?"
-                }
-            }
-            return resp
+        # Verify GoogleTranslator -> deterministic colloquial Tamil (zero 'ஹே'/'Hi' filler injection)
+        class _FakeGoogleTranslator:
+            def __init__(self, source="en", target="ta"):
+                self.source = source
+                self.target = target
 
-        monkeypatch.setattr(offline_audio.httpx, "post", _fake_post)
-        out = offline_audio.rewrite_for_fluent_tamil_speech(
-            "Hey, are you tired? Don't worry, take a short break to relax, okay?"
+            def translate(self, txt):
+                return "நிச்சயமாக! நான் உங்களுக்கு உதவ விரும்புகிறேன். பேசலாம்! நீங்கள் எப்படி இருக்கிறீர்கள்? இல்லை வேண்டும் வாருங்கள் சொல்லுங்கள்"
+
+        fake_dt = types.ModuleType("deep_translator")
+        fake_dt.GoogleTranslator = _FakeGoogleTranslator  # type: ignore[attr-defined]
+        fake_dt.MyMemoryTranslator = _FakeGoogleTranslator  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "deep_translator", fake_dt)
+
+        out = offline_audio.prepare_tamil_speech_text(raw)
+        assert "ஹே" not in out
+        assert "Hi" not in out
+        assert "உதவ தயாரா இருக்கேன்" in out
+        assert "பேசலாம்!" in out
+        assert "நீங்க எப்படி இருக்கீங்க?" in out
+        assert "இல்ல" in out
+        assert "வேணும்" in out
+        assert "வாங்க" in out
+        assert "சொல்லுங்க" in out
+
+        # Verify single-pass Edge-TTS synthesis (exactly 1 Communicate call, no mid-stream splits)
+        comm_calls = []
+
+        class _FakeCommunicate:
+            def __init__(self, text, voice, rate="+0%", pitch="+0Hz"):
+                comm_calls.append((text, voice, rate, pitch))
+
+            async def stream(self):
+                yield {"type": "audio", "data": b"ID3singlepassmp3"}
+
+        fake_edge = types.ModuleType("edge_tts")
+        fake_edge.Communicate = _FakeCommunicate  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "edge_tts", fake_edge)
+
+        mp3 = asyncio.run(
+            offline_audio._synthesize_edge_tts_mp3_async("வணக்கம்! தெளிவா பேசலாம். என்ன விஷயம்? 😊")
         )
-        assert captured["payload"]["model"] == "qwen3:8b"
-        assert captured["payload"]["think"] is False
-        assert captured["payload"]["keep_alive"] == -1
-        assert captured["payload"]["options"]["num_ctx"] == 4096
-        assert captured["payload"]["options"]["num_thread"] == 6
-        assert captured["payload"]["options"]["temperature"] == 0.65
-        assert "tired" in out
-        assert "relax" in out
-        assert "okay" in out
-        assert "..." in out or "," in out
+        assert mp3 == b"ID3singlepassmp3"
+        assert len(comm_calls) == 1
+        assert comm_calls[0][1:] == ("ta-IN-PallaviNeural", "-6%", "-1Hz")
+        assert "😊" not in comm_calls[0][0]
 
     def test_faster_whisper_tamil_medium_model_selection_and_health(self, tmp_path, monkeypatch):
         from fastapi import FastAPI
@@ -2465,5 +2494,5 @@ class TestTamilFluencyAndModelRouting:
         assert health["tamil_stt"]["status"] == "ready"
         assert health["tamil_stt"]["device"] == "cpu"
         assert health["tamil_stt"]["compute_type"] == "int8"
-        assert health["tts"]["tamil_rate"] == "+2%"
-        assert health["tts"]["tamil_pitch"] == "+3Hz"
+        assert health["tts"]["tamil_rate"] == "-6%"
+        assert health["tts"]["tamil_pitch"] == "-1Hz"
