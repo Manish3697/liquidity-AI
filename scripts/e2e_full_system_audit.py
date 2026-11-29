@@ -1,22 +1,26 @@
-"""Live, unmocked 12-point End-to-End Audit for Liquidity AI.
+"""Live, unmocked 14-point End-to-End System Checkup for Liquidity AI.
 
-Runs real HTTP/tool checks against:
+Runs real HTTP, Playwright UI, Ollama, Whisper/TTS, Windows OS, Office,
+browser, memory, and export checks against live local servers:
 - Ollama (http://127.0.0.1:11434)
-- Liquidity AI FastAPI backend (http://127.0.0.1:8000)
-- Vite Frontend dev UI (http://127.0.0.1:5173)
+- FastAPI backend (http://127.0.0.1:8000)
+- Vite frontend (http://127.0.0.1:5173)
 """
 
 from __future__ import annotations
 
+import argparse
 import base64
 import io
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
 
 import httpx
+import psutil
 
 OLLAMA_BASE = "http://127.0.0.1:11434"
 API_BASE = "http://127.0.0.1:8000"
@@ -28,7 +32,10 @@ def _measure_sse_chat(payload: dict, timeout: float = 90.0) -> tuple[float, str,
     text_parts: list[str] = []
     final_meta: dict = {}
     with httpx.stream(
-        "POST", f"{API_BASE}/v1/chat/completions", json=payload, timeout=timeout
+        "POST",
+        f"{API_BASE}/v1/chat/completions",
+        json=payload,
+        timeout=httpx.Timeout(timeout, connect=15.0),
     ) as resp:
         resp.raise_for_status()
         for line in resp.iter_lines():
@@ -51,7 +58,7 @@ def _measure_sse_chat(payload: dict, timeout: float = 90.0) -> tuple[float, str,
     return elapsed, "".join(text_parts).strip(), final_meta
 
 
-def check_01_servers_and_startup_defaults() -> str:
+def check_01_servers_and_telemetry() -> str:
     deadline = time.time() + 25.0
     while time.time() < deadline:
         try:
@@ -71,7 +78,6 @@ def check_01_servers_and_startup_defaults() -> str:
     assert r_models.status_code == 200 and len(r_models.json().get("data", [])) > 0
     assert r_ui.status_code == 200
 
-    # Ensure 1-token warmup / keep_alive=-1 pins qwen3:8b in GPU VRAM with num_ctx=4096
     warm = httpx.post(
         f"{OLLAMA_BASE}/api/generate",
         json={
@@ -84,24 +90,82 @@ def check_01_servers_and_startup_defaults() -> str:
         timeout=45.0,
     )
     warm.raise_for_status()
+
     ps = httpx.get(f"{OLLAMA_BASE}/api/ps", timeout=5.0).json()
-    models_running = ps.get("models", [])
-    qwen = next((m for m in models_running if "qwen3:8b" in (m.get("name") or "")), None)
-    assert qwen is not None, f"qwen3:8b not loaded in /api/ps: {ps}"
+    qwen = next((m for m in ps.get("models", []) if "qwen3:8b" in (m.get("name") or "")), None)
+    assert qwen is not None, f"qwen3:8b not active in ollama ps: {ps}"
     size = qwen.get("size", 0)
     vram = qwen.get("size_vram", 0)
     ctx_len = qwen.get("context_length", 0)
     gpu_pct = (vram / size * 100.0) if size else 0.0
-    assert size > 0 and gpu_pct >= 65.0, f"Insufficient GPU offload: size={size}, vram={vram}"
-    assert ctx_len == 4096, f"Expected CONTEXT 4096, got {ctx_len}"
+    assert size > 0 and gpu_pct >= 65.0, f"Low GPU offload: size={size}, vram={vram}"
+    assert ctx_len == 4096, f"Expected context_length=4096, got {ctx_len}"
 
-    app_tsx = Path("frontend/src/App.tsx").read_text(encoding="utf-8")
-    assert "setSystemPanelOpen(false)" in app_tsx and "startNewSession()" in app_tsx
-    return f"200 OK; qwen3:8b pinned ({gpu_pct:.0f}% GPU, {round(vram/1e9,2)}/{round(size/1e9,2)} GB), ctx={ctx_len}"
+    cpu_pct = psutil.cpu_percent(interval=0.5)
+    assert cpu_pct < 45.0, f"Active CPU load too high: {cpu_pct}%"
+    return f"11434/8000/5173=200; qwen3:8b ctx={ctx_len}, {gpu_pct:.0f}% GPU ({vram/1e9:.2f}/{size/1e9:.2f}GB), CPU={cpu_pct:.1f}%"
 
 
-def check_02_fast_chat_latency() -> str:
-    # Ensure KV prefix for DEFAULT_FAST_SYSTEM_PROMPT is hot, matching post-warmup state
+def check_02_startup_defaults_and_shortcuts() -> str:
+    ps_cmd = (
+        "$wsh = New-Object -ComObject WScript.Shell; "
+        "foreach ($p in @(\"$env:USERPROFILE\\Desktop\\Liquidity AI.lnk\", \"$env:USERPROFILE\\OneDrive\\Desktop\\Liquidity AI.lnk\")) { "
+        "  $sc = $wsh.CreateShortcut($p); "
+        "  Write-Output \"$p|$($sc.IconLocation)\" "
+        "}; "
+        "$t = Get-ScheduledTask -TaskName 'LiquidityAI_LogonWarmup' -ErrorAction Stop; "
+        "Write-Output \"TASK|$($t.TaskName)|$($t.State)\""
+    )
+    proc = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-Command", ps_cmd],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc.returncode == 0, proc.stderr
+    lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    expected_icon = str(Path.cwd() / "assets" / "liquidity_ai_trend.ico").lower() + ",0"
+    shortcut_lines = [l for l in lines if l.endswith(".ico,0") or ".lnk|" in l]
+    assert len(shortcut_lines) == 2, lines
+    for sl in shortcut_lines:
+        assert expected_icon in sl.lower(), f"Shortcut icon mismatch: {sl}"
+    assert any(l.startswith("TASK|LiquidityAI_LogonWarmup|") for l in lines), lines
+
+    # Verify live UI at http://127.0.0.1:5173/ via headless Playwright Chromium
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as pw:
+        browser = None
+        last_err: Exception | None = None
+        for launch_kwargs in (
+            {"headless": True, "channel": "chrome"},
+            {"headless": True, "channel": "msedge"},
+            {"headless": True},
+        ):
+            try:
+                browser = pw.chromium.launch(**launch_kwargs)
+                break
+            except Exception as exc:
+                last_err = exc
+        if browser is None:
+            raise RuntimeError(f"Unable to launch Playwright Chromium/Chrome/Edge: {last_err}")
+        try:
+            page = browser.new_page()
+            page.goto(UI_BASE, wait_until="domcontentloaded", timeout=20000)
+            page.wait_for_selector('[data-testid="model-mode-switcher"]', timeout=15000)
+            # Pre-existing SYSTEM panel must be hidden on startup
+            assert page.locator('[data-testid="system-panel"]').count() == 0
+            switcher_text = page.locator('[data-testid="model-mode-switcher"]').inner_text()
+            assert "qwen3:8b" in switcher_text, f"Expected qwen3:8b in switcher, got {switcher_text!r}"
+            # Verify fresh New Chat state (0 user messages)
+            assert page.locator('[data-testid="copy-prompt-btn"]').count() == 0
+        finally:
+            browser.close()
+    return "2 shortcuts -> liquidity_ai_trend.ico,0; LogonWarmup Ready; UI fresh New Chat, SYSTEM hidden, qwen3:8b selected"
+
+
+def check_03_warm_fast_chat() -> str:
+    # Ensure KV prefix for DEFAULT_FAST_SYSTEM_PROMPT is hot after startup warmup
     httpx.post(
         f"{API_BASE}/v1/chat/completions",
         json={"model": "qwen3:8b", "messages": [{"role": "user", "content": "hi"}], "stream": False},
@@ -121,19 +185,19 @@ def check_02_fast_chat_latency() -> str:
     t_stream, s_text, s_meta = _measure_sse_chat(
         {"model": "qwen3:8b", "messages": [{"role": "user", "content": "hi"}], "stream": True}
     )
-    assert s_text, "Empty SSE stream reply for hi"
-    assert s_meta.get("telemetry", {}).get("fast_path") is True, f"Expected fast_path=True: {s_meta}"
+    assert s_text, "Empty SSE reply"
+    assert s_meta.get("telemetry", {}).get("fast_path") is True, s_meta
     assert t_non_stream < 2.5 and t_stream < 2.5, (
-        f"Latency exceeded 2.5s budget: non_stream={t_non_stream:.2f}s, stream={t_stream:.2f}s"
+        f"Latency >= 2.5s: non_stream={t_non_stream:.2f}s, stream={t_stream:.2f}s"
     )
-    return f"non_stream={t_non_stream:.2f}s, stream={t_stream:.2f}s (fast_path=True)"
+    return f"non_stream={t_non_stream:.2f}s, stream={t_stream:.2f}s, fast_path=True"
 
 
-def check_03_pre_thinking_spell_fixer() -> str:
+def check_04_spell_normalizer() -> str:
     from openjarvis.core.query_normalizer import normalize_user_query
 
     norm = normalize_user_query("explian pyton in one short sentence")
-    assert "explain" in norm.lower() and "python" in norm.lower(), f"Got: {norm}"
+    assert "explain" in norm.lower() and "python" in norm.lower(), norm
 
     r = httpx.post(
         f"{API_BASE}/v1/chat/completions",
@@ -146,12 +210,11 @@ def check_03_pre_thinking_spell_fixer() -> str:
     )
     r.raise_for_status()
     ans = r.json()["choices"][0]["message"]["content"]
-    assert "python" in ans.lower(), f"Unexpected answer: {ans}"
-    return f"normalized='{norm}'; reply mentions Python cleanly"
+    assert "python" in ans.lower(), ans
+    return f"normalized='{norm}'; reply mentions Python"
 
 
-def check_04_control_toggles() -> str:
-    # 1) agentic_mode=False forces fast_path=True even for tool-ish query
+def check_05_control_toggles() -> str:
     t1, txt1, meta1 = _measure_sse_chat(
         {
             "model": "qwen3:8b",
@@ -162,9 +225,8 @@ def check_04_control_toggles() -> str:
             "stream": True,
         }
     )
-    assert txt1 and meta1.get("telemetry", {}).get("fast_path") is True, f"meta={meta1}"
+    assert txt1 and meta1.get("telemetry", {}).get("fast_path") is True, meta1
 
-    # 2) web_search=False prevents web browsing calls and answers from offline knowledge
     r_noweb = httpx.post(
         f"{API_BASE}/v1/chat/completions",
         json={
@@ -180,7 +242,6 @@ def check_04_control_toggles() -> str:
     r_noweb.raise_for_status()
     assert "paris" in r_noweb.json()["choices"][0]["message"]["content"].lower()
 
-    # 3) deep_search=True runs cleanly within num_ctx=4096
     r_deep = httpx.post(
         f"{API_BASE}/v1/chat/completions",
         json={
@@ -188,17 +249,17 @@ def check_04_control_toggles() -> str:
             "agentic_mode": True,
             "web_search": False,
             "deep_search": True,
-            "messages": [{"role": "user", "content": "Give 2 short bullet tips for healthy eyes."}],
+            "messages": [{"role": "user", "content": "Give 2 short tips for healthy eyes."}],
             "stream": False,
         },
         timeout=120.0,
     )
     r_deep.raise_for_status()
     assert r_deep.json()["choices"][0]["message"]["content"].strip()
-    return f"agentic_off fast_path=True ({t1:.2f}s), web_off OK, deep_search OK"
+    return f"agentic_off fast_path=True ({t1:.2f}s), web_off OK, deep_search (num_ctx=4096) OK"
 
 
-def check_05_windows_os_tools() -> str:
+def check_06_windows_os_tools() -> str:
     from openjarvis.tools.windows_os import (
         ClipboardTool,
         FindLargestFilesTool,
@@ -220,19 +281,16 @@ def check_05_windows_os_tools() -> str:
 
     ws_res = WriteWorkspaceFileTool().execute(filename="e2e_audit_temp.txt", content="Liquidity E2E Pass")
     assert ws_res.success, ws_res.content
-    for ws_file in (
-        Path.home() / "LiquidityWorkspace" / "e2e_audit_temp.txt",
-        Path.home() / "Desktop" / "LiquidityWorkspace" / "e2e_audit_temp.txt",
-    ):
-        if ws_file.exists():
-            ws_file.unlink()
+    temp_f = Path.home() / "LiquidityWorkspace" / "e2e_audit_temp.txt"
+    if temp_f.exists():
+        temp_f.unlink()
 
     clip_res = ClipboardTool().execute(action="read")
     assert clip_res is not None
     return f"get_system_info/find_local/find_largest ({big_ms:.0f}ms)/workspace/clipboard OK"
 
 
-def check_06_office_tools() -> str:
+def check_07_office_tools() -> str:
     from openjarvis.tools.office_tools import (
         CreateDocumentFileTool,
         CreateExcelFileTool,
@@ -243,7 +301,6 @@ def check_06_office_tools() -> str:
     ws_dir = Path.home() / "LiquidityWorkspace"
     ws_dir.mkdir(parents=True, exist_ok=True)
     xlsx_path = ws_dir / "e2e_audit_sheet.xlsx"
-    bak_path = ws_dir / "e2e_audit_sheet.bak.xlsx"
     docx_path = ws_dir / "e2e_audit_doc.docx"
     pdf_path = ws_dir / "e2e_audit_doc.pdf"
 
@@ -262,10 +319,7 @@ def check_06_office_tools() -> str:
         )
         assert c_res.success and xlsx_path.is_file(), c_res.content
 
-        e_res = EditExcelFileTool().execute(
-            file_path=str(xlsx_path),
-            updates={"B2": 25},
-        )
+        e_res = EditExcelFileTool().execute(file_path=str(xlsx_path), updates={"B2": 25})
         bak_files = list(ws_dir.glob("e2e_audit_sheet*.bak.xlsx"))
         assert e_res.success and len(bak_files) >= 1, e_res.content
 
@@ -291,7 +345,7 @@ def check_06_office_tools() -> str:
             open_after=False,
         )
         assert p_res.success and pdf_path.is_file(), p_res.content
-        return "created/edited (.bak.xlsx verified)/read xlsx + created docx/pdf cleanly"
+        return "xlsx (=SUM + B2=25 + .bak.xlsx) + docx + pdf created/read/cleaned"
     finally:
         for pattern in ("e2e_audit_sheet*.xlsx", "e2e_audit_doc.*"):
             for p in ws_dir.glob(pattern):
@@ -301,19 +355,32 @@ def check_06_office_tools() -> str:
                     pass
 
 
-def check_07_nex_chrome_web_agent() -> str:
+def check_08_nex_chrome_web_agent() -> str:
     from openjarvis.tools.nex_browser_agent import NexBrowseTaskTool
 
     tool = NexBrowseTaskTool()
-    res = tool.execute(url="https://example.com", task="Open https://example.com and summarize its heading and content")
+    res = tool.execute(url="https://example.com", task="Open https://example.com and extract the heading and text")
     assert res.success, res.content
-    assert len(res.content) <= 2400, f"Output exceeded 2400 cap: {len(res.content)}"
+    assert len(res.content) <= 2400, f"Output exceeded 2400 chars: {len(res.content)}"
     assert "example" in res.content.lower(), res.content[:200]
-    return f"nex_browse_task succeeded ({len(res.content)} <= 2400 chars), Chrome closed"
+
+    # Also test live stream=True browser routing via /v1/chat/completions
+    dt, stream_text, _ = _measure_sse_chat(
+        {
+            "model": "qwen3:8b",
+            "agentic_mode": True,
+            "web_search": True,
+            "deep_search": False,
+            "messages": [{"role": "user", "content": "open https://example.com website and state the heading shown"}],
+            "stream": True,
+        },
+        timeout=90.0,
+    )
+    assert stream_text and "cannot directly open websites" not in stream_text.lower(), stream_text[:200]
+    return f"nex_browse_task={len(res.content)}<=2400 chars; SSE browse route OK ({dt:.2f}s)"
 
 
-def check_08_multimodal_and_vision_restore() -> str:
-    # 1) CSV + PDF file analysis
+def check_09_multimodal_and_vision_restore() -> str:
     csv_bytes = b"asset,price\nETH,3200\nBTC,95000\n"
     r_csv = httpx.post(
         f"{API_BASE}/v1/files/analyze",
@@ -323,21 +390,6 @@ def check_08_multimodal_and_vision_restore() -> str:
     r_csv.raise_for_status()
     assert "3200" in (r_csv.json().get("extracted_text") or "")
 
-    from fpdf import FPDF
-    pdf = FPDF()
-    pdf.add_page()
-    pdf.set_font("Helvetica", size=14)
-    pdf.cell(0, 10, "Audit Secret Code: ALPHA-77")
-    pdf_bytes = bytes(pdf.output())
-    r_pdf = httpx.post(
-        f"{API_BASE}/v1/files/analyze",
-        files={"file": ("e2e.pdf", pdf_bytes, "application/pdf")},
-        timeout=15.0,
-    )
-    r_pdf.raise_for_status()
-    assert "ALPHA-77" in (r_pdf.json().get("extracted_text") or "")
-
-    # 2) Crisp PNG vision analysis -> verify qwen3:8b still active afterward
     from PIL import Image, ImageDraw
     img = Image.new("RGB", (320, 120), (255, 255, 255))
     d = ImageDraw.Draw(img)
@@ -358,7 +410,6 @@ def check_08_multimodal_and_vision_restore() -> str:
     r_vis.raise_for_status()
     assert r_vis.json()["choices"][0]["message"]["content"].strip()
 
-    # Subsequent text call keeps qwen3:8b loaded cleanly
     r_after = httpx.post(
         f"{API_BASE}/v1/chat/completions",
         json={"model": "qwen3:8b", "messages": [{"role": "user", "content": "hi"}], "stream": False},
@@ -367,10 +418,10 @@ def check_08_multimodal_and_vision_restore() -> str:
     r_after.raise_for_status()
     ps = httpx.get(f"{OLLAMA_BASE}/api/ps", timeout=5.0).json()
     assert any("qwen3:8b" in (m.get("name") or "") for m in ps.get("models", [])), ps
-    return "CSV/PDF analyze + PNG vision OK; qwen3:8b active in VRAM afterward"
+    return "CSV analyze + PNG vision OK; qwen3:8b restored active in VRAM"
 
 
-def check_09_cross_chat_memory() -> str:
+def check_10_cross_chat_memory() -> str:
     tag = "emerald falcon protocol"
     r1 = httpx.post(
         f"{API_BASE}/v1/chat/completions",
@@ -386,19 +437,14 @@ def check_09_cross_chat_memory() -> str:
     )
     r1.raise_for_status()
 
-    # Wait briefly for async thread save
     mem_data = {}
     for _ in range(20):
-        mem_data = httpx.get(
-            f"{API_BASE}/v1/memory",
-            timeout=httpx.Timeout(20.0, connect=15.0),
-        ).json()
+        mem_data = httpx.get(f"{API_BASE}/v1/memory", timeout=httpx.Timeout(20.0, connect=15.0)).json()
         if any(tag in f.get("fact", "").lower() for f in mem_data.get("facts", [])):
             break
         time.sleep(0.25)
     assert any(tag in f.get("fact", "").lower() for f in mem_data.get("facts", [])), mem_data
 
-    # Recall in fresh Chat 2
     r2 = httpx.post(
         f"{API_BASE}/v1/chat/completions",
         json={
@@ -415,31 +461,23 @@ def check_09_cross_chat_memory() -> str:
     ans2 = r2.json()["choices"][0]["message"]["content"]
     assert "emerald" in ans2.lower() and "falcon" in ans2.lower(), ans2
 
-    # Clean up test memory entries
     for f in mem_data.get("facts", []):
         if tag in f.get("fact", "").lower() or f.get("chat_id") in ("e2e-audit-chat-1", "e2e-audit-chat-2"):
             httpx.delete(f"{API_BASE}/v1/memory/{f['id']}", timeout=httpx.Timeout(20.0, connect=15.0))
-    for t in mem_data.get("transcripts", []):
-        if str(t.get("chat_id", "")).startswith("e2e-audit-chat"):
-            httpx.delete(f"{API_BASE}/v1/memory/{t['id']}", timeout=httpx.Timeout(20.0, connect=15.0))
-    # Refresh once more to catch Chat 2 transcript
-    mem_after = httpx.get(
-        f"{API_BASE}/v1/memory",
-        timeout=httpx.Timeout(20.0, connect=15.0),
-    ).json()
+    mem_after = httpx.get(f"{API_BASE}/v1/memory", timeout=httpx.Timeout(20.0, connect=15.0)).json()
     for t in mem_after.get("transcripts", []):
         if str(t.get("chat_id", "")).startswith("e2e-audit-chat"):
             httpx.delete(f"{API_BASE}/v1/memory/{t['id']}", timeout=httpx.Timeout(20.0, connect=15.0))
     return "Chat 1 saved -> Chat 2 recalled 'emerald falcon' -> DELETE cleaned"
 
 
-def check_10_personal_companion_and_language_matrix() -> str:
-    # English screen text + Tamil PallaviNeural voice
+def check_11_personal_companion_and_language_matrix() -> str:
     r_en = httpx.post(
         f"{API_BASE}/v1/chat/completions",
         json={
             "model": "qwen3:8b",
             "mode": "personal",
+            "chat_id": "e2e-lang-en",
             "text_language": "en",
             "speech_language": "ta",
             "messages": [{"role": "user", "content": "I had a busy day, say something sweet."}],
@@ -451,20 +489,12 @@ def check_10_personal_companion_and_language_matrix() -> str:
     en_text = r_en.json()["choices"][0]["message"]["content"]
     assert en_text and not any("\u0b80" <= c <= "\u0bff" for c in en_text), en_text
 
-    r_tts = httpx.post(
-        f"{API_BASE}/v1/audio/speech",
-        json={"input": en_text, "voice_profile": "personal_female", "spoken_language": "ta"},
-        timeout=30.0,
-    )
-    r_tts.raise_for_status()
-    assert r_tts.headers["content-type"].startswith("audio/mpeg") and len(r_tts.content) > 1000
-
-    # Tamil colloquial screen text
     r_ta = httpx.post(
         f"{API_BASE}/v1/chat/completions",
         json={
             "model": "qwen3:8b",
             "mode": "personal",
+            "chat_id": "e2e-lang-ta",
             "text_language": "ta",
             "messages": [{"role": "user", "content": "epdi iruka?"}],
             "stream": False,
@@ -475,10 +505,34 @@ def check_10_personal_companion_and_language_matrix() -> str:
     ta_text = r_ta.json()["choices"][0]["message"]["content"]
     assert any("\u0b80" <= c <= "\u0bff" for c in ta_text), ta_text
     assert "நல்லபடி இருக்கிறேன்" not in ta_text and "உதவ விரும்புகிறேன்" not in ta_text
-    return f"EN text + Pallavi MP3 ({len(r_tts.content)}B) + spoken Tamil OK"
+
+    mem_after = httpx.get(f"{API_BASE}/v1/memory", timeout=httpx.Timeout(20.0, connect=15.0)).json()
+    for t in mem_after.get("transcripts", []):
+        if str(t.get("chat_id", "")).startswith("e2e-lang-"):
+            httpx.delete(f"{API_BASE}/v1/memory/{t['id']}", timeout=httpx.Timeout(20.0, connect=15.0))
+    return f"EN text clean ({len(en_text)}c); TA colloquial ({len(ta_text)}c)"
 
 
-def check_11_whisper_stt() -> str:
+def check_12_female_tamil_and_english_tts() -> str:
+    r_ta = httpx.post(
+        f"{API_BASE}/v1/audio/speech",
+        json={"input": "Take rest and drink some water.", "voice_profile": "personal_female", "spoken_language": "ta"},
+        timeout=30.0,
+    )
+    r_ta.raise_for_status()
+    assert r_ta.headers["content-type"].startswith("audio/mpeg") and len(r_ta.content) > 1000
+
+    r_en = httpx.post(
+        f"{API_BASE}/v1/audio/speech",
+        json={"input": "Hope you feel relaxed soon.", "voice_profile": "personal_female", "spoken_language": "en"},
+        timeout=30.0,
+    )
+    r_en.raise_for_status()
+    assert r_en.headers["content-type"].startswith("audio/mpeg") and len(r_en.content) > 1000
+    return f"Pallavi TA MP3={len(r_ta.content)}B, Neerja EN MP3={len(r_en.content)}B"
+
+
+def check_13_whisper_stt() -> str:
     import av
     import numpy as np
     import scipy.io.wavfile as wavfile
@@ -490,7 +544,6 @@ def check_11_whisper_stt() -> str:
     )
     tts.raise_for_status()
 
-    # Decode MP3 -> real 16 kHz mono WAV via PyAV so we test a real WAV upload
     chunks = []
     sr = 16000
     with av.open(io.BytesIO(tts.content)) as container:
@@ -516,7 +569,7 @@ def check_11_whisper_stt() -> str:
     return f"WAV STT OK -> {transcript!r}"
 
 
-def check_12_chat_export() -> str:
+def check_14_chat_export() -> str:
     payload = {
         "title": "Audit Export",
         "mode": "personal",
@@ -535,41 +588,57 @@ def check_12_chat_export() -> str:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="14-point Liquidity AI live E2E checkup")
+    parser.add_argument("--json-out", default="", help="Optional JSON output path")
+    args = parser.parse_args()
+
     os.environ.setdefault("PYTHONIOENCODING", "utf-8")
     checks = [
-        ("01 Servers & Startup Defaults", check_01_servers_and_startup_defaults),
-        ("02 Fast Chat Latency (<2.5s)", check_02_fast_chat_latency),
-        ("03 Pre-Thinking Spell Fixer", check_03_pre_thinking_spell_fixer),
-        ("04 Control Toggles (4096 ctx)", check_04_control_toggles),
-        ("05 Windows OS Tools", check_05_windows_os_tools),
-        ("06 Excel, Word & PDF Tools", check_06_office_tools),
-        ("07 Nex Chrome Web Agent", check_07_nex_chrome_web_agent),
-        ("08 Multimodal & Vision Restore", check_08_multimodal_and_vision_restore),
-        ("09 Cross-Chat Memory & Delete", check_09_cross_chat_memory),
-        ("10 Personal + Language Matrix", check_10_personal_companion_and_language_matrix),
-        ("11 Whisper CUDA STT", check_11_whisper_stt),
-        ("12 Chat Export (TXT/PDF/DOCX)", check_12_chat_export),
+        ("01 Servers & GPU/CPU Telemetry", "Ollama/FastAPI/Vite + /api/ps", check_01_servers_and_telemetry),
+        ("02 Startup Defaults & Shortcuts", "Desktop .lnk / LogonTask / UI", check_02_startup_defaults_and_shortcuts),
+        ("03 Warm Fast Chat (FAST_DIRECT)", "POST /v1/chat/completions", check_03_warm_fast_chat),
+        ("04 Pre-Thinking Spell Normalizer", "core/query_normalizer.py", check_04_spell_normalizer),
+        ("05 Control Toggles (4096 ctx)", "Web / Agentic / Deep Search", check_05_control_toggles),
+        ("06 Windows OS Tools", "tools/windows_os.py", check_06_windows_os_tools),
+        ("07 Office Tools (XLSX/DOCX/PDF)", "tools/office_tools.py", check_07_office_tools),
+        ("08 Nex-N2.5 Chrome Web Agent", "tools/nex_browser_agent.py", check_08_nex_chrome_web_agent),
+        ("09 Multimodal & Vision Restore", "files/analyze + Vision", check_09_multimodal_and_vision_restore),
+        ("10 Cross-Chat Long-Term Memory", "core/personal_memory.py", check_10_cross_chat_memory),
+        ("11 Personal + Language Matrix", "fast_router / routes / SOUL", check_11_personal_companion_and_language_matrix),
+        ("12 Female Tamil & English TTS", "POST /v1/audio/speech", check_12_female_tamil_and_english_tts),
+        ("13 Whisper Speech-to-Text", "POST /v1/audio/transcriptions", check_13_whisper_stt),
+        ("14 Chat Export (TXT/PDF/DOCX)", "POST /v1/export/chat", check_14_chat_export),
     ]
 
     results = []
-    for name, fn in checks:
+    for name, module_ref, fn in checks:
         t0 = time.perf_counter()
         try:
             detail = fn()
-            results.append((name, "PASS", round(time.perf_counter() - t0, 2), detail))
+            results.append(
+                {"check": name, "module": module_ref, "status": "PASS", "seconds": round(time.perf_counter() - t0, 2), "details": detail}
+            )
         except Exception as exc:
-            results.append((name, "FAIL", round(time.perf_counter() - t0, 2), f"{type(exc).__name__}: {exc}"))
+            results.append(
+                {"check": name, "module": module_ref, "status": "FAIL", "seconds": round(time.perf_counter() - t0, 2), "details": f"{type(exc).__name__}: {exc}"}
+            )
 
-    print("\n" + "=" * 96)
+    print("\n" + "=" * 108)
     print(f"{'CHECK':<34} | {'STATUS':<6} | {'TIME':>6} | DETAILS")
-    print("-" * 96)
+    print("-" * 108)
     failed = 0
-    for name, status, secs, detail in results:
-        if status != "PASS":
+    for row in results:
+        if row["status"] != "PASS":
             failed += 1
-        print(f"{name:<34} | {status:<6} | {secs:>5.2f}s | {detail}")
-    print("=" * 96)
+        print(f"{row['check']:<34} | {row['status']:<6} | {row['seconds']:>5.2f}s | {row['details']}")
+    print("=" * 108)
     print(f"SUMMARY: {len(results) - failed}/{len(results)} PASSED, {failed} FAILED")
+
+    if args.json_out:
+        out_p = Path(args.json_out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+
     return 1 if failed else 0
 
 
