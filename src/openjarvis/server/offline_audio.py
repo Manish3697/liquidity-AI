@@ -34,7 +34,17 @@ _whisper_lock = threading.Lock()
 _whisper_model = None
 _tamil_whisper_lock = threading.Lock()
 _tamil_whisper_model = None
-_TAMIL_STT_MODEL_NAME = "Systran/faster-whisper-large-v3-turbo"
+_TAMIL_STT_MODEL_DIR = Path(
+    os.environ.get("OPENJARVIS_TAMIL_STT_MODEL_DIR")
+    or (Path.home() / ".openjarvis" / "models" / "faster-whisper-tamil-medium")
+)
+_TAMIL_STT_MODEL_NAME = str(_TAMIL_STT_MODEL_DIR)
+_TAMIL_STT_FALLBACK_MODEL_NAME = "Systran/faster-whisper-large-v3-turbo"
+_tamil_stt_active_model_path: Optional[str] = None
+_tamil_stt_device: str = "cpu"
+_tamil_stt_compute_type: str = "int8"
+_tamil_stt_cpu_threads: int = 8
+_tamil_stt_fallback_reason: Optional[str] = None
 
 _WHISPER_INITIAL_PROMPT = (
     "Liquidity AI, Python, engineering, code, terminal, Chrome, files, Windows PowerShell"
@@ -358,35 +368,87 @@ def get_whisper_model():
     return _whisper_model
 
 
+def _load_tamil_fallback_whisper_model():
+    """Load Systran/faster-whisper-large-v3-turbo on CPU (int8), falling back to small if uncached."""
+    global _tamil_whisper_model, _tamil_stt_active_model_path, _tamil_stt_device, _tamil_stt_compute_type, _tamil_stt_cpu_threads, _tamil_stt_fallback_reason
+    from faster_whisper import WhisperModel
+
+    for local_only in (True, False):
+        try:
+            logger.info(
+                "Loading fallback Tamil STT %s on CPU (int8, 8 threads, local_files_only=%s)...",
+                _TAMIL_STT_FALLBACK_MODEL_NAME,
+                local_only,
+            )
+            _tamil_whisper_model = WhisperModel(
+                _TAMIL_STT_FALLBACK_MODEL_NAME,
+                device="cpu",
+                compute_type="int8",
+                cpu_threads=8,
+                local_files_only=local_only,
+            )
+            _tamil_stt_active_model_path = _TAMIL_STT_FALLBACK_MODEL_NAME
+            _tamil_stt_device = "cpu"
+            _tamil_stt_compute_type = "int8"
+            _tamil_stt_cpu_threads = 8
+            return _tamil_whisper_model
+        except Exception as exc:
+            _tamil_stt_fallback_reason = (
+                f"{_TAMIL_STT_FALLBACK_MODEL_NAME} load failed ({exc})"
+            )
+    return get_whisper_model()
+
+
 def get_tamil_whisper_model():
-    """Return optional locally cached large-v3-turbo CPU model, strictly falling back to CUDA small."""
-    global _tamil_whisper_model, _stt_fallback_reason
+    """Load local faster-whisper-tamil-medium on CPU (int8, 8 threads, 0 VRAM) with large-v3-turbo fallback."""
+    global _tamil_whisper_model, _tamil_stt_active_model_path, _tamil_stt_device, _tamil_stt_compute_type, _tamil_stt_cpu_threads, _tamil_stt_fallback_reason
     if _tamil_whisper_model is None:
         with _tamil_whisper_lock:
             if _tamil_whisper_model is None:
                 from faster_whisper import WhisperModel
 
-                try:
-                    logger.info(
-                        "Checking local cache for %s (local_files_only=True)...",
-                        _TAMIL_STT_MODEL_NAME,
+                model_dir = Path(_TAMIL_STT_MODEL_DIR)
+                if model_dir.is_dir() and (model_dir / "model.bin").is_file():
+                    try:
+                        logger.info(
+                            "Loading Tamil-specialized %s on CPU (int8, 8 threads, 0 VRAM)...",
+                            model_dir,
+                        )
+                        _tamil_whisper_model = WhisperModel(
+                            str(model_dir),
+                            device="cpu",
+                            compute_type="int8",
+                            cpu_threads=8,
+                            local_files_only=True,
+                        )
+                        _tamil_stt_active_model_path = str(model_dir)
+                        _tamil_stt_device = "cpu"
+                        _tamil_stt_compute_type = "int8"
+                        _tamil_stt_cpu_threads = 8
+                        _tamil_stt_fallback_reason = None
+                        logger.info("Tamil-specialized %s ready on CPU (int8).", model_dir)
+                        return _tamil_whisper_model
+                    except Exception as exc:
+                        _tamil_stt_fallback_reason = (
+                            f"Local faster-whisper-tamil-medium failed ({exc}); using fallback"
+                        )
+                        logger.warning(
+                            "Failed loading %s (%s); falling back cleanly to %s",
+                            model_dir,
+                            exc,
+                            _TAMIL_STT_FALLBACK_MODEL_NAME,
+                        )
+                else:
+                    _tamil_stt_fallback_reason = (
+                        f"Local Tamil STT directory not found at {model_dir}"
                     )
-                    _tamil_whisper_model = WhisperModel(
-                        _TAMIL_STT_MODEL_NAME,
-                        device="cpu",
-                        compute_type="int8",
-                        cpu_threads=8,
-                        local_files_only=True,
-                    )
-                    logger.info("%s loaded from local cache on CPU (int8).", _TAMIL_STT_MODEL_NAME)
-                except Exception as exc:
-                    _stt_fallback_reason = f"large-v3-turbo unavailable locally ({exc}); using CUDA small"
                     logger.warning(
-                        "Local %s unavailable (%s); falling back to primary CUDA small model",
-                        _TAMIL_STT_MODEL_NAME,
-                        exc,
+                        "%s missing; falling back to %s",
+                        model_dir,
+                        _TAMIL_STT_FALLBACK_MODEL_NAME,
                     )
-                    return get_whisper_model()
+
+                return _load_tamil_fallback_whisper_model()
     return _tamil_whisper_model
 
 
@@ -449,46 +511,75 @@ def _has_audible_speech_energy(file_path: str) -> bool:
         return False
 
 
-def _normalize_wav_amplitude(file_path: str) -> tuple[str, bool]:
-    """Normalize quiet PCM WAV peak amplitude to ~-3 dBFS on CPU; returns (path, is_temp)."""
+def _decode_clean_16k_pcm_wav(file_path: str) -> tuple[str, bool]:
+    """Decode any audio (WebM/Opus/WAV/MP3) via PyAV to 16 kHz mono 16-bit PCM + peak normalization."""
     import array
     import wave
 
-    if Path(file_path).suffix.lower() != ".wav":
+    path_obj = Path(file_path)
+    if not path_obj.is_file():
         return file_path, False
 
+    samples: Optional[array.array] = None
+    sample_rate = 16000
     try:
-        with wave.open(file_path, "rb") as wf:
-            params = wf.getparams()
-            if params.sampwidth != 2 or params.nframes == 0:
-                return file_path, False
-            raw = wf.readframes(params.nframes)
+        import av  # type: ignore[import-not-found]
 
-        samples = array.array("h")
-        samples.frombytes(raw)
-        if not samples:
-            return file_path, False
-
-        peak = max(abs(min(samples)), abs(max(samples)))
-        # Skip silence or already well-leveled signals
-        if peak < 150 or peak >= 20000:
-            return file_path, False
-
-        gain = min(12.0, 23000.0 / float(peak))
-        scaled = array.array("h", (max(-32767, min(32767, int(s * gain))) for s in samples))
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as out_f:
-            out_path = out_f.name
-        with wave.open(out_path, "wb") as out_wf:
-            out_wf.setparams(params)
-            out_wf.writeframes(scaled.tobytes())
-        return out_path, True
+        with av.open(file_path) as container:
+            audio_streams = [s for s in container.streams if s.type == "audio"]
+            if audio_streams:
+                resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
+                pcm_buf = array.array("h")
+                for frame in container.decode(audio=0):
+                    for out_frame in resampler.resample(frame):
+                        raw_bytes = bytes(out_frame.planes[0])
+                        usable = len(raw_bytes) - (len(raw_bytes) % 2)
+                        if usable > 0:
+                            pcm_buf.frombytes(raw_bytes[:usable])
+                if pcm_buf:
+                    samples = pcm_buf
     except Exception:
+        samples = None
+
+    if samples is None and path_obj.suffix.lower() == ".wav":
+        try:
+            with wave.open(file_path, "rb") as wf:
+                params = wf.getparams()
+                if params.sampwidth == 2 and params.nframes > 0 and params.nchannels == 1:
+                    raw = wf.readframes(params.nframes)
+                    pcm_buf = array.array("h")
+                    pcm_buf.frombytes(raw)
+                    if pcm_buf:
+                        samples = pcm_buf
+                        sample_rate = int(params.framerate or 16000)
+        except Exception:
+            samples = None
+
+    if not samples:
         return file_path, False
+
+    peak = max(abs(min(samples)), abs(max(samples)))
+    if 120 <= peak < 21000:
+        gain = min(10.0, 23000.0 / float(peak))
+        samples = array.array("h", (max(-32767, min(32767, int(s * gain))) for s in samples))
+
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as out_f:
+        out_path = out_f.name
+    with wave.open(out_path, "wb") as out_wf:
+        out_wf.setnchannels(1)
+        out_wf.setsampwidth(2)
+        out_wf.setframerate(sample_rate)
+        out_wf.writeframes(samples.tobytes())
+    return out_path, True
+
+
+def _normalize_wav_amplitude(file_path: str) -> tuple[str, bool]:
+    """Decode audio to clean 16 kHz mono 16-bit PCM WAV with gentle peak normalization."""
+    return _decode_clean_16k_pcm_wav(file_path)
 
 
 _TAMIL_INITIAL_PROMPT = (
-    "வணக்கம், எப்படி இருக்கீங்க? நல்லா இருக்கேன். "
-    "Tamil, Tanglish, English casual conversation, சொல்லுங்க, Liquidity Companion."
+    "வணக்கம், எப்படி இருக்கீங்க, இன்னைக்கு கொஞ்சம் tired ah இருக்கு, okay சொல்லுங்க என்ன விஷயம்"
 )
 
 
@@ -505,8 +596,8 @@ def transcribe_audio_file(
     mode: str = "work",
     use_large_tamil: bool = False,
 ) -> str:
-    """Transcribe audio fast via multilingual CUDA small for Work & Personal modes."""
-    global _stt_fallback_reason, _last_stt_latency_ms
+    """Transcribe audio: specialized Tamil Whisper on CPU for Tamil/Personal, CUDA small for Work."""
+    global _stt_fallback_reason, _tamil_stt_fallback_reason, _last_stt_latency_ms
     import time
 
     started = time.perf_counter()
@@ -514,21 +605,29 @@ def transcribe_audio_file(
     is_personal = (mode or "").strip().lower() == "personal"
     is_tamil_or_personal = is_personal or norm_lang == "ta"
 
-    # Primary STT engine for both Work and Personal modes is cached multilingual CUDA small.
-    # Only touch large-v3-turbo if explicitly requested AND cached locally (with CUDA small fallback).
-    model = get_tamil_whisper_model() if (use_large_tamil and is_tamil_or_personal) else get_whisper_model()
-    resolved_lang = None if norm_lang in ("", "auto", "detect") else norm_lang
+    if is_tamil_or_personal:
+        model = _load_tamil_fallback_whisper_model() if use_large_tamil else get_tamil_whisper_model()
+        resolved_lang = (
+            "ta" if norm_lang in ("", "auto", "detect", "ta") else norm_lang
+        )
+    else:
+        model = get_whisper_model()
+        resolved_lang = None if norm_lang in ("", "auto", "detect") else norm_lang
+
     prompt_hint = _TAMIL_INITIAL_PROMPT if is_tamil_or_personal else _WHISPER_INITIAL_PROMPT
-    kwargs = {
+    kwargs: dict[str, object] = {
         "language": resolved_lang,
         "beam_size": 5,
         "vad_filter": True,
         "vad_parameters": dict(_STT_VAD_PARAMETERS),
         "no_speech_threshold": 0.8,
         "initial_prompt": prompt_hint,
-        "hotwords": _WHISPER_HOTWORDS if not is_tamil_or_personal else "Liquidity, Tamil, Tanglish, வணக்கம்",
+        "hotwords": _WHISPER_HOTWORDS if not is_tamil_or_personal else "Liquidity, Tamil, Tanglish, வணக்கம், okay, tired",
         "temperature": 0.0,
     }
+    if is_tamil_or_personal:
+        kwargs["condition_on_previous_text"] = False
+        kwargs["repetition_penalty"] = 1.15
 
     target_path, is_temp = _normalize_wav_amplitude(file_path)
 
@@ -544,7 +643,13 @@ def transcribe_audio_file(
             except TypeError as exc:
                 msg = str(exc)
                 removed = False
-                for opt_key in ("hotwords", "vad_parameters", "no_speech_threshold"):
+                for opt_key in (
+                    "condition_on_previous_text",
+                    "repetition_penalty",
+                    "hotwords",
+                    "vad_parameters",
+                    "no_speech_threshold",
+                ):
                     if opt_key in msg and opt_key in call_kw:
                         call_kw.pop(opt_key, None)
                         removed = True
@@ -561,7 +666,13 @@ def transcribe_audio_file(
             raw_text = _run_transcribe(model, vad_filter=True)
             active_model = model
         except Exception as exc:
-            if _stt_device == "cuda" or model is not get_whisper_model():
+            if is_tamil_or_personal:
+                _tamil_stt_fallback_reason = f"Tamil STT runtime fallback: {exc}"
+                logger.warning("Primary Tamil STT failed (%s); falling back to large-v3-turbo / small", exc)
+                fallback_model = _load_tamil_fallback_whisper_model()
+                active_model = fallback_model
+                raw_text = _run_transcribe(fallback_model, vad_filter=True)
+            elif _stt_device == "cuda" or model is not get_whisper_model():
                 _stt_fallback_reason = f"STT runtime fallback: {exc}"
                 logger.warning("Primary transcription error (%s); retrying cleanly on CPU small int8", exc)
                 with _whisper_lock:
@@ -734,13 +845,12 @@ def to_natural_spoken_tamil(text: str) -> str:
 
 
 def _add_conversational_pauses(text: str) -> str:
-    """Insert natural pauses at clause boundaries for warmer human TTS cadence."""
+    """Insert natural breathing pauses at clause boundaries for expressive female TTS cadence."""
     clean = re.sub(r"\s+", " ", (text or "").strip())
     if not clean:
         return clean
-    # Gently pause after warm greetings / connectors so PallaviNeural breathes naturally
     clean = re.sub(
-        r"\b(வணக்கம்|ஹாய்|சரி|ஆனா|அப்புறம்|அதனால|கவலைப்படாதீங்க|சொல்லுங்க)(?!\s*[,.\!\?])",
+        r"(?:(?<=^)|(?<=\s))(வணக்கம்|ஹாய்|ஹே|அச்சச்சோ|சரி விடுங்க|சரி|ஆக்சுவலி என்னன்னா|ஆனா|அப்புறம்|அதனால|கவலைப்படாதீங்க|சொல்லுங்க)(?![\s,.\!\?…])",
         r"\1,",
         clean,
     )
@@ -750,41 +860,118 @@ def _add_conversational_pauses(text: str) -> str:
 
 
 def _select_personal_female_edge_voice(sentence: str) -> tuple[str, str, str]:
-    """Select warm conversational female Edge neural voice & tuned natural prosody."""
+    """Select expressive NotebookLM-style female Edge neural voice & prosody."""
     if _TAMIL_CHAR_RE.search(sentence or ""):
-        return _EDGE_TAMIL_FEMALE_VOICE, "-2%", "+1Hz"
+        return _EDGE_TAMIL_FEMALE_VOICE, "+2%", "+3Hz"
     return _EDGE_ENGLISH_FEMALE_VOICE, "-2%", "+1Hz"
 
 
-def _translate_english_to_tamil(text: str) -> str:
-    """Translate English reply into modern colloquial spoken Tamil (பேச்சுத் தமிழ்)."""
-    clean = (text or "").strip()
+_TAMIL_SPEECH_REWRITER_SYSTEM_PROMPT = (
+    "You are a lively, warm, expressive Tamil female podcast host (NotebookLM Audio Overview style) "
+    "speaking everyday modern Chennai / Tamil Nadu colloquial Tamil (பேச்சுத் தமிழ்). "
+    "Translate/adapt the user's English text accurately into natural spoken Tamil:\n"
+    "1. NEVER invent extra facts or random words, and NEVER use stiff textbook Tamil.\n"
+    "2. Keep modern everyday English loanwords in English script inside the Tamil sentence "
+    "(e.g. okay, actually, tired, stress, chill, relax, project, super, sorry, work, plan, break) "
+    "— do NOT transliterate those English words into Tamil letters.\n"
+    "3. Use warm conversational flow and reactions where natural ('ஹே...', 'அச்சச்சோ,', 'சரி விடுங்க,', "
+    "'ஆக்சுவலி என்னன்னா...') plus commas (,) and ellipses (...) for realistic breathing pauses.\n"
+    "4. Examples:\n"
+    "- Input: Hey, are you tired from work? Take a break and relax, okay?\n"
+    "  Output: ஹே... work பண்ணி ரொம்ப tired ah இருக்கீங்களா? சரி விடுங்க, கொஞ்சம் break எடுத்து relax பண்ணுங்க, okay?\n"
+    "- Input: Actually, this project feels stressful, sorry it got busy, let's chill for a bit.\n"
+    "  Output: ஆக்சுவலி என்னன்னா... இந்த project கொஞ்சம் stress ah தான் இருக்கு, sorry... இப்போ கொஞ்சம் chill பண்ணுங்க, super ah முடிச்சிரலாம்.\n"
+    "Return ONLY the final spoken line(s), with no quotes, labels, explanations, or <think> tags."
+)
+
+
+def rewrite_for_fluent_tamil_speech(text: str) -> str:
+    """Rewrite English/stiff text into NotebookLM-style colloquial spoken Tamil via pinned qwen3:8b."""
+    clean = re.sub(r"\s+", " ", (text or "").strip())
     if not clean:
         return clean
     if _TAMIL_CHAR_RE.search(clean):
-        return to_natural_spoken_tamil(clean)
-    try:
-        from deep_translator import GoogleTranslator
+        return _add_conversational_pauses(to_natural_spoken_tamil(clean))
 
-        translated = GoogleTranslator(source="auto", target="ta").translate(clean)
-        if translated and translated.strip():
-            return to_natural_spoken_tamil(translated.strip())
+    host = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
+    try:
+        from openjarvis.core.config import load_config
+
+        cfg_host = getattr(load_config().engine.ollama, "host", "")
+        if cfg_host:
+            host = cfg_host.rstrip("/")
+    except Exception:
+        pass
+
+    model = os.environ.get("OPENJARVIS_TAMIL_REWRITE_MODEL", "qwen3:8b")
+    payload = {
+        "model": model,
+        "stream": False,
+        "think": False,
+        "keep_alive": -1,
+        "options": {
+            "temperature": 0.65,
+            "num_predict": 220,
+            "num_ctx": 4096,
+            "num_thread": 6,
+        },
+        "messages": [
+            {"role": "system", "content": _TAMIL_SPEECH_REWRITER_SYSTEM_PROMPT},
+            {"role": "user", "content": clean},
+        ],
+    }
+
+    try:
+        resp = httpx.post(f"{host}/api/chat", json=payload, timeout=15.0)
+        if resp.status_code == 200:
+            data = resp.json()
+            raw_out = ((data.get("message") or {}).get("content") or "").strip()
+            cleaned = re.sub(r"<think>[\s\S]*?</think>\s*", "", raw_out, flags=re.IGNORECASE).strip()
+            if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ('"', "'"):
+                cleaned = cleaned[1:-1].strip()
+            if cleaned and _TAMIL_CHAR_RE.search(cleaned):
+                return _add_conversational_pauses(to_natural_spoken_tamil(cleaned))
     except Exception as exc:
-        logger.warning("Tamil translation unavailable (%s); speaking English via Neerja", exc)
-    return clean
+        logger.warning("Colloquial Tamil speech rewriter unavailable (%s); speaking original text", exc)
+    return _add_conversational_pauses(clean)
+
+
+def _translate_english_to_tamil(text: str) -> str:
+    """Backward-compatible wrapper delegating to rewrite_for_fluent_tamil_speech()."""
+    return rewrite_for_fluent_tamil_speech(text)
+
+
+def _split_tts_sentences(text: str) -> list[str]:
+    """Split prepared speech text into natural sentences/clauses for expressive chunked TTS."""
+    raw_parts = [
+        p.strip()
+        for p in re.split(r"(?<=[.!?])\s+|(?<=\u2026)\s+", (text or "").strip())
+        if p.strip()
+    ]
+    if not raw_parts:
+        return [text.strip()] if (text or "").strip() else []
+    merged: list[str] = []
+    for part in raw_parts:
+        if merged and len(part) < 4:
+            merged[-1] = f"{merged[-1]} {part}"
+        else:
+            merged.append(part)
+    return merged
 
 
 async def _synthesize_edge_tts_mp3_async(text: str) -> bytes:
-    """Synthesize native Edge-TTS audio/mpeg (MP3) bytes with natural clause pauses."""
+    """Stream native Edge-TTS audio/mpeg (MP3) bytes sentence-by-sentence for rhythmic delivery."""
     import edge_tts
 
     prepared = _add_conversational_pauses(text)
-    voice_name, rate, pitch = _select_personal_female_edge_voice(prepared)
-    communicate = edge_tts.Communicate(prepared, voice_name, rate=rate, pitch=pitch)
+    sentences = _split_tts_sentences(prepared)
     mp3_buf = bytearray()
-    async for chunk in communicate.stream():
-        if chunk.get("type") == "audio" and chunk.get("data"):
-            mp3_buf.extend(chunk["data"])
+    for sentence in sentences:
+        voice_name, rate, pitch = _select_personal_female_edge_voice(sentence)
+        communicate = edge_tts.Communicate(sentence, voice_name, rate=rate, pitch=pitch)
+        async for chunk in communicate.stream():
+            if chunk.get("type") == "audio" and chunk.get("data"):
+                mp3_buf.extend(chunk["data"])
     result = bytes(mp3_buf)
     if not result:
         raise RuntimeError("Edge-TTS produced empty audio stream")
@@ -826,7 +1013,7 @@ def synthesize_speech_personal_female_with_mime(
     """Synthesize studio-clear female Tamil/English MP3, with MMS/SAPI5 offline fallback."""
     target_text = text.strip()
     if (spoken_language or "ta").strip().lower() == "ta":
-        target_text = _translate_english_to_tamil(target_text)
+        target_text = rewrite_for_fluent_tamil_speech(target_text)
 
     try:
         mp3_bytes = asyncio.run(_synthesize_edge_tts_mp3_async(target_text))
@@ -1079,17 +1266,32 @@ async def audio_health():
             "vram_usage": "0 MB",
             "estimated_vram_mb": 0,
             "personal_voices": [_EDGE_TAMIL_FEMALE_VOICE, _EDGE_ENGLISH_FEMALE_VOICE],
+            "tamil_voice": _EDGE_TAMIL_FEMALE_VOICE,
+            "tamil_rate": "+2%",
+            "tamil_pitch": "+3Hz",
             "personal_format": "audio/mpeg",
+            "spoken_rewriter": "qwen3:8b",
             "offline_tamil_fallback": "facebook/mms-tts-tam",
         },
         "tamil_stt": {
             "backend": "faster-whisper",
-            "primary_model": _STT_MODEL_NAME,
-            "optional_model": _TAMIL_STT_MODEL_NAME,
-            "device": active_device,
-            "compute_type": active_compute,
-            "vram_usage": f"~{estimated_vram_mb} MB" if estimated_vram_mb else "0 MB",
-            "optional_initialized": _tamil_whisper_model is not None,
+            "model": _tamil_stt_active_model_path or str(_TAMIL_STT_MODEL_DIR),
+            "model_path": str(_TAMIL_STT_MODEL_DIR),
+            "model_exists": (_TAMIL_STT_MODEL_DIR / "model.bin").is_file(),
+            "status": (
+                "ready"
+                if (_TAMIL_STT_MODEL_DIR / "model.bin").is_file()
+                else "fallback"
+            ),
+            "primary_model": str(_TAMIL_STT_MODEL_DIR),
+            "fallback_model": _TAMIL_STT_FALLBACK_MODEL_NAME,
+            "active_model_path": _tamil_stt_active_model_path or str(_TAMIL_STT_MODEL_DIR),
+            "device": _tamil_stt_device,
+            "compute_type": _tamil_stt_compute_type,
+            "cpu_threads": _tamil_stt_cpu_threads,
+            "vram_usage": "0 MB",
+            "fallback_reason": _tamil_stt_fallback_reason,
+            "initialized": _tamil_whisper_model is not None,
         },
         "vram_budget": {
             "max_gpu_vram_mb": 6144,

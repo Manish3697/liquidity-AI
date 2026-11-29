@@ -325,11 +325,13 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
         supplemental_block = "\n\n".join(supplemental_parts)
         if request_body.messages[0].role == "system":
             existing_sys = (request_body.messages[0].content or "").strip()
-            if cross_chat_memory and cross_chat_memory not in existing_sys:
+            missing = [p for p in supplemental_parts if p not in existing_sys]
+            if missing:
+                add_block = "\n\n".join(missing)
                 request_body.messages[0].content = (
-                    f"{existing_sys}\n\n{supplemental_block}".strip()
+                    f"{existing_sys}\n\n{add_block}".strip()
                     if existing_sys
-                    else supplemental_block
+                    else add_block
                 )
         else:
             request_body.messages.insert(

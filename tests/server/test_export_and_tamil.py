@@ -17,7 +17,7 @@ def test_spoken_tamil_normalizer_and_voice_prosody():
     assert "உதவ விரும்புகிறேன்" not in spoken
 
     voice, rate, pitch = offline_audio._select_personal_female_edge_voice("நல்லா இருக்கேன்!")
-    assert (voice, rate, pitch) == ("ta-IN-PallaviNeural", "-2%", "+1Hz")
+    assert (voice, rate, pitch) == ("ta-IN-PallaviNeural", "+2%", "+3Hz")
 
 
 def test_export_chat_txt_pdf_docx():

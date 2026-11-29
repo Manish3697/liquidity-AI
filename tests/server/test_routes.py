@@ -2295,10 +2295,10 @@ class TestContextTrimAndStreamingRefusalRecovery:
         assert "பேச்சுத் தமிழ்" in (captured["system_prompt"] or "") or "நல்லா இருக்கேன்" in (captured["system_prompt"] or "")
         assert "வணக்கம்" in resp.json()["choices"][0]["message"]["content"]
 
-        # Verify PallaviNeural (-2%, +1Hz) for Tamil vs NeerjaNeural (-2%, +1Hz) for English
+        # Verify PallaviNeural (+2%, +3Hz) for Tamil vs NeerjaNeural (-2%, +1Hz) for English
         v_ta, r_ta, p_ta = offline_audio._select_personal_female_edge_voice("எப்படி இருக்கீங்க?")
         v_en, r_en, p_en = offline_audio._select_personal_female_edge_voice("How was your day?")
-        assert (v_ta, r_ta, p_ta) == ("ta-IN-PallaviNeural", "-2%", "+1Hz")
+        assert (v_ta, r_ta, p_ta) == ("ta-IN-PallaviNeural", "+2%", "+3Hz")
         assert (v_en, r_en, p_en) == ("en-IN-NeerjaNeural", "-2%", "+1Hz")
 
         # Verify /v1/audio/speech returns clean audio/mpeg when Edge-TTS personal_female runs
@@ -2323,7 +2323,7 @@ class TestContextTrimAndStreamingRefusalRecovery:
         # Verify Tamil text never routes into robotic Windows pyttsx3 SAPI5 when Edge-TTS fails offline
         sapi_calls = []
         mms_calls = []
-        monkeypatch.setattr(offline_audio, "_translate_english_to_tamil", lambda t: "கவலைப்படாதீங்க, நான் இருக்கேன்.")
+        monkeypatch.setattr(offline_audio, "rewrite_for_fluent_tamil_speech", lambda t: "கவலைப்படாதீங்க, நான் இருக்கேன்.")
         async def _fail_edge(_text):
             raise RuntimeError("offline")
         monkeypatch.setattr(offline_audio, "_synthesize_edge_tts_mp3_async", _fail_edge)
@@ -2338,23 +2338,31 @@ class TestContextTrimAndStreamingRefusalRecovery:
         assert mms_calls == ["கவலைப்படாதீங்க, நான் இருக்கேன்."]
         assert sapi_calls == []
 
-        # Verify Personal & Work STT route primarily to cached multilingual small on CUDA
+        # Verify Personal/Tamil STT routes to faster-whisper-tamil-medium while Work routes to small
         called_loaders = []
-        vad_flags = []
+        tamil_kwargs_seen = []
 
         class _FakeSmall:
             def transcribe(self, path, **kw):
-                vad_flags.append(bool(kw.get("vad_filter", True)))
                 assert kw.get("vad_parameters") == {"min_silence_duration_ms": 500, "speech_pad_ms": 400} or not kw.get("vad_filter")
                 assert kw.get("no_speech_threshold") == 0.8
                 return [], None
 
-        monkeypatch.setattr(offline_audio, "get_tamil_whisper_model", lambda: (called_loaders.append("turbo") or _FakeSmall()))
+        class _FakeTamil:
+            def transcribe(self, path, **kw):
+                tamil_kwargs_seen.append(dict(kw))
+                return [], None
+
+        monkeypatch.setattr(offline_audio, "get_tamil_whisper_model", lambda: (called_loaders.append("tamil-medium") or _FakeTamil()))
         monkeypatch.setattr(offline_audio, "get_whisper_model", lambda: (called_loaders.append("small") or _FakeSmall()))
         monkeypatch.setattr(offline_audio, "_normalize_wav_amplitude", lambda p: (p, False))
         monkeypatch.setattr(offline_audio, "_has_audible_speech_energy", lambda p: False)
         offline_audio.transcribe_audio_file("dummy.wav", language="ta", mode="personal")
-        assert called_loaders == ["small"]
+        offline_audio.transcribe_audio_file("dummy.wav", language="en", mode="work")
+        assert called_loaders == ["tamil-medium", "small"]
+        assert tamil_kwargs_seen[0]["condition_on_previous_text"] is False
+        assert tamil_kwargs_seen[0]["repetition_penalty"] == 1.15
+        assert "tired ah இருக்கு" in str(tamil_kwargs_seen[0]["initial_prompt"])
 
         # Verify audible RMS WAV where vad_filter=True returns empty retries once with vad_filter=False
         class _FakeVadRetry:
@@ -2365,7 +2373,7 @@ class TestContextTrimAndStreamingRefusalRecovery:
                     text = "வணக்கம் எப்படி இருக்கீங்க"
                 return [_Seg()], None
 
-        monkeypatch.setattr(offline_audio, "get_whisper_model", lambda: _FakeVadRetry())
+        monkeypatch.setattr(offline_audio, "get_tamil_whisper_model", lambda: _FakeVadRetry())
         monkeypatch.setattr(offline_audio, "_has_audible_speech_energy", lambda p: True)
         recovered = offline_audio.transcribe_audio_file("audible.wav", language="ta", mode="personal")
         assert "வணக்கம்" in recovered
@@ -2385,3 +2393,77 @@ class TestContextTrimAndStreamingRefusalRecovery:
         assert err_body["error"] == "transcription_failed"
         assert "CUDA stream error" in err_body["detail"]
         assert err_body["text"] == ""
+
+
+class TestTamilFluencyAndModelRouting:
+    def test_colloquial_tamil_speech_rewriter_preserves_loanwords_and_pauses(self, monkeypatch):
+        from openjarvis.server import offline_audio
+
+        captured = {}
+
+        def _fake_post(url, json=None, timeout=None):
+            captured["url"] = url
+            captured["payload"] = json
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.json.return_value = {
+                "message": {
+                    "content": "ஹே... ரொம்ப tired ah இருக்கீங்களா? சரி விடுங்க, கொஞ்சம் relax பண்ணுங்க, okay?"
+                }
+            }
+            return resp
+
+        monkeypatch.setattr(offline_audio.httpx, "post", _fake_post)
+        out = offline_audio.rewrite_for_fluent_tamil_speech(
+            "Hey, are you tired? Don't worry, take a short break to relax, okay?"
+        )
+        assert captured["payload"]["model"] == "qwen3:8b"
+        assert captured["payload"]["think"] is False
+        assert captured["payload"]["keep_alive"] == -1
+        assert captured["payload"]["options"]["num_ctx"] == 4096
+        assert captured["payload"]["options"]["num_thread"] == 6
+        assert captured["payload"]["options"]["temperature"] == 0.65
+        assert "tired" in out
+        assert "relax" in out
+        assert "okay" in out
+        assert "..." in out or "," in out
+
+    def test_faster_whisper_tamil_medium_model_selection_and_health(self, tmp_path, monkeypatch):
+        from fastapi import FastAPI
+        from openjarvis.server import offline_audio
+
+        model_dir = tmp_path / "faster-whisper-tamil-medium"
+        model_dir.mkdir(parents=True)
+        (model_dir / "model.bin").write_bytes(b"ct2")
+        (model_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
+
+        loaded = []
+
+        class _MockWhisperModel:
+            def __init__(self, path, **kw):
+                loaded.append((path, kw))
+
+        monkeypatch.setattr(offline_audio, "_TAMIL_STT_MODEL_DIR", model_dir)
+        monkeypatch.setattr(offline_audio, "_tamil_whisper_model", None)
+        monkeypatch.setattr(offline_audio, "_tamil_stt_active_model_path", None)
+        import faster_whisper
+        monkeypatch.setattr(faster_whisper, "WhisperModel", _MockWhisperModel)
+
+        offline_audio.get_tamil_whisper_model()
+        assert len(loaded) == 1
+        assert loaded[0][0] == str(model_dir)
+        assert loaded[0][1]["device"] == "cpu"
+        assert loaded[0][1]["compute_type"] == "int8"
+        assert loaded[0][1]["cpu_threads"] == 8
+        assert loaded[0][1]["local_files_only"] is True
+
+        app = FastAPI()
+        app.include_router(offline_audio.router)
+        health = TestClient(app).get("/v1/audio/health").json()
+        assert health["tamil_stt"]["model_path"] == str(model_dir)
+        assert health["tamil_stt"]["model_exists"] is True
+        assert health["tamil_stt"]["status"] == "ready"
+        assert health["tamil_stt"]["device"] == "cpu"
+        assert health["tamil_stt"]["compute_type"] == "int8"
+        assert health["tts"]["tamil_rate"] == "+2%"
+        assert health["tts"]["tamil_pitch"] == "+3Hz"
